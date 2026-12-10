@@ -1,23 +1,27 @@
 # SPDX-License-Identifier: MIT
 CC      ?= gcc
 CFLAGS  ?= -std=c11 -Wall -Wextra -O2 -g
-CPPFLAGS = -D_POSIX_C_SOURCE=200809L -DAG_HAVE_TLS -Iinclude -Itarget/core
+CPPFLAGS = -D_POSIX_C_SOURCE=200809L -DAG_HAVE_TLS -Iinclude -Itarget/core -Itarget/third_party
 LDLIBS   = -lssl -lcrypto -lpthread -lm
 SAN      = -fsanitize=address,undefined -fno-omit-frame-pointer
 
-CORE_SRC = target/core/vehicle.c target/core/latency.c target/core/controller.c
+CORE_SRC = target/core/vehicle.c target/core/latency.c target/core/controller.c \
+           target/core/proto_line.c target/core/agentd_core.c target/core/server.c \
+           target/third_party/cJSON.c
 TEST_SRC = target/tests/test_core.c
+SIM_SRC  = target/sim/agsim.c
+HDRS     = $(wildcard include/*.h target/core/*.h target/third_party/*.h)
 B        = build/host
 
-.PHONY: host test-host test qnx-check qnx clean
+.PHONY: host test-host test-py test qnx-check qnx clean
 
-host: $(B)/test_core
+host: $(B)/test_core $(B)/agsim
 
-$(B)/test_core: $(CORE_SRC) $(TEST_SRC) $(wildcard include/*.h target/core/*.h)
+$(B)/test_core: $(CORE_SRC) $(TEST_SRC) $(HDRS)
 	@mkdir -p $(B)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(CORE_SRC) $(TEST_SRC) $(LDLIBS)
 
-$(B)/test_core_san: $(CORE_SRC) $(TEST_SRC) $(wildcard include/*.h target/core/*.h)
+$(B)/test_core_san: $(CORE_SRC) $(TEST_SRC) $(HDRS)
 	@mkdir -p $(B)
 	$(CC) $(CFLAGS) $(SAN) $(CPPFLAGS) -o $@ $(CORE_SRC) $(TEST_SRC) $(LDLIBS)
 
@@ -25,14 +29,21 @@ test-host: $(B)/test_core_san
 	$(B)/test_core_san
 	scripts/test-check-secrets.sh
 
-test: test-host
+$(B)/agsim: $(CORE_SRC) $(SIM_SRC) $(HDRS)
+	@mkdir -p $(B)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(CORE_SRC) $(SIM_SRC) $(LDLIBS)
+
+test-py: $(B)/agsim
+	python3 -m pytest -q host/tests
+
+test: test-host test-py
 
 # Syntax-check QNX-only code on Linux against declaration stubs (no qcc needed).
 QNX_SRC  = $(wildcard target/qnx/*.c)
 QNX_STUB = target/tests/qnx_stubs
 qnx-check:
 	$(CC) -std=c11 -Wall -Wextra -Werror=implicit-function-declaration -fsyntax-only \
-	    -D__QNX__ -D_POSIX_C_SOURCE=200809L -I$(QNX_STUB) -Iinclude -Itarget/core $(QNX_SRC)
+	    -D__QNX__ -D_POSIX_C_SOURCE=200809L -I$(QNX_STUB) -Iinclude -Itarget/core -Itarget/third_party $(QNX_SRC)
 
 # Real QNX build (owner, with QNX SDP 8.0 sourced): make qnx ARCH=x86_64 | aarch64le
 ARCH    ?= x86_64

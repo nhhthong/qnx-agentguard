@@ -1,0 +1,107 @@
+/* SPDX-License-Identifier: MIT */
+/* agsim: Linux simulator of the target. Runs the controller every 10 ms and serves the same
+ * TCP protocol as agentd, calling the controller directly. It proves nothing about isolation. */
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "agentd_core.h"
+#include "controller.h"
+#include "server.h"
+
+#define SIM_SERVED_PRIO 10   /* the agent's priority on the target (spec: agentd at 10) */
+
+static controller_t ctl;
+
+static uint64_t ts_ns(const struct timespec *ts)
+{
+    return (uint64_t)ts->tv_sec * 1000000000ULL + (uint64_t)ts->tv_nsec;
+}
+
+static uint64_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts_ns(&ts) / 1000000ULL;
+}
+
+static void *control_loop(void *arg)
+{
+    (void)arg;
+    const uint64_t period_ns = AG_PERIOD_US * 1000ULL;
+    struct timespec next;
+    clock_gettime(CLOCK_MONOTONIC, &next);
+    for (;;) {
+        uint64_t due = ts_ns(&next) + period_ns;
+        next.tv_sec = (time_t)(due / 1000000000ULL);
+        next.tv_nsec = (long)(due % 1000000000ULL);
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL) == EINTR)
+            ;
+        struct timespec woke;
+        clock_gettime(CLOCK_MONOTONIC, &woke);
+        uint64_t late_ns = ts_ns(&woke) > due ? ts_ns(&woke) - due : 0;
+        controller_tick(&ctl, ts_ns(&woke) / 1000000ULL, AG_PERIOD_US / 1e6f,
+                        (uint32_t)(late_ns / 1000ULL));
+        if (late_ns > 10 * period_ns)   /* fell far behind: restart the schedule from now */
+            next = woke;
+    }
+    return NULL;
+}
+
+static int sim_telem(void *ctx, ag_telem_t *t)
+{
+    controller_telem(ctx, now_ms(), t);
+    return 0;
+}
+
+static const ag_backend_t sim_backend = { .telem = sim_telem };
+
+static char *handle(void *ctx, const char *line)
+{
+    return agentd_handle(ctx, line);
+}
+
+int main(int argc, char **argv)
+{
+    const char *bind_addr = "127.0.0.1";
+    const char *conf = "config/sim.conf";   /* read from gd2 on (manifest, key) */
+    int port = AG_TCP_PORT, mock = 0, c;
+    while ((c = getopt(argc, argv, "b:p:c:m")) != -1) {
+        switch (c) {
+        case 'b': bind_addr = optarg; break;
+        case 'p': port = atoi(optarg); break;
+        case 'c': conf = optarg; break;
+        case 'm': mock = 1; break;
+        default:
+            fprintf(stderr, "usage: agsim [-b bind] [-p port] [-c conf] [-m]\n");
+            return 2;
+        }
+    }
+    (void)conf;
+    if (port <= 0 || port > 65535) {
+        fprintf(stderr, "agsim: bad port\n");
+        return 2;
+    }
+
+    int rc = controller_init(&ctl, 0);
+    if (rc != 0) {
+        fprintf(stderr, "agsim: controller_init: %s\n", strerror(rc));
+        return 1;
+    }
+    pthread_t th;
+    if ((rc = pthread_create(&th, NULL, control_loop, NULL)) != 0) {
+        fprintf(stderr, "agsim: control thread: %s\n", strerror(rc));
+        return 1;
+    }
+
+    agentd_t a = { .be = &sim_backend, .be_ctx = &ctl, .platform = "sim",
+                   .model = mock ? "mock" : NULL, .agent_ready = 0 };
+    fprintf(stderr, "agsim: SIMULATOR (not QNX) listening on %s:%d\n", bind_addr, port);
+    server_run(bind_addr, port, handle, &a);
+    fprintf(stderr, "agsim: listen on %s:%d: %s\n", bind_addr, port, strerror(errno));
+    return 1;
+}

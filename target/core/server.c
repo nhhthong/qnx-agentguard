@@ -1,0 +1,161 @@
+/* SPDX-License-Identifier: MIT */
+#include "server.h"
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "proto_line.h"
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0   /* SIGPIPE is ignored in server_run as well */
+#endif
+
+typedef struct {
+    int            fd;
+    line_handler_t handler;
+    void          *ctx;
+} conn_t;
+
+static pthread_mutex_t count_mu = PTHREAD_MUTEX_INITIALIZER;
+static int active;
+
+static int send_all(int fd, const char *buf, size_t len)
+{
+    while (len > 0) {
+        ssize_t n = send(fd, buf, len, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        buf += n;
+        len -= (size_t)n;
+    }
+    return 0;
+}
+
+static int send_line(int fd, const char *s)
+{
+    return send_all(fd, s, strlen(s)) == 0 && send_all(fd, "\n", 1) == 0 ? 0 : -1;
+}
+
+/* Close after an error reply without losing it: closing with unread input sends RST, which can
+ * discard the reply on the peer. Half-close, drain briefly, then close. */
+static void close_after_reply(int fd)
+{
+    shutdown(fd, SHUT_WR);
+    struct timeval tv = { 0, 200000 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    char sink[1024];
+    for (int i = 0; i < 64 && recv(fd, sink, sizeof sink, 0) > 0; i++)
+        ;
+    close(fd);
+}
+
+static void *conn_main(void *arg)
+{
+    conn_t c = *(conn_t *)arg;
+    free(arg);
+    char buf[AG_LINE_MAX + 1];
+    size_t used = 0;
+
+    for (;;) {
+        ssize_t n = recv(c.fd, buf + used, sizeof buf - used, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        used += (size_t)n;
+
+        size_t start = 0;
+        int closing = 0;
+        for (size_t i = 0; i < used && !closing; i++) {
+            if (buf[i] != '\n') continue;
+            buf[i] = '\0';
+            char *reply = c.handler(c.ctx, buf + start);
+            closing = send_line(c.fd, reply) != 0;
+            free(reply);
+            start = i + 1;
+        }
+        if (closing) break;
+        memmove(buf, buf + start, used - start);
+        used -= start;
+        if (used > AG_LINE_MAX) {   /* no newline within the limit */
+            send_line(c.fd, "{\"ok\":false,\"error\":\"line too long\"}");
+            close_after_reply(c.fd);
+            c.fd = -1;
+            break;
+        }
+    }
+    if (c.fd >= 0)
+        close(c.fd);
+    pthread_mutex_lock(&count_mu);
+    active--;
+    pthread_mutex_unlock(&count_mu);
+    return NULL;
+}
+
+int server_run(const char *bind_addr, int port, line_handler_t handler, void *ctx)
+{
+    signal(SIGPIPE, SIG_IGN);
+    int ls = socket(AF_INET, SOCK_STREAM, 0);
+    if (ls < 0) return -1;
+    int one = 1;
+    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, bind_addr, &sa.sin_addr) != 1) {
+        close(ls);
+        errno = EINVAL;
+        return -1;
+    }
+    if (bind(ls, (struct sockaddr *)&sa, sizeof sa) < 0 || listen(ls, AG_MAX_CONN) < 0) {
+        int e = errno;
+        close(ls);
+        errno = e;
+        return -1;
+    }
+
+    for (;;) {
+        int fd = accept(ls, NULL, NULL);
+        if (fd < 0) {
+            if (errno != EINTR && errno != ECONNABORTED) {
+                struct timespec backoff = { 0, 10000000L };   /* EMFILE and friends: back off */
+                nanosleep(&backoff, NULL);
+            }
+            continue;
+        }
+        pthread_mutex_lock(&count_mu);
+        int ok = active < AG_MAX_CONN;
+        if (ok) active++;
+        pthread_mutex_unlock(&count_mu);
+        if (!ok) {
+            send_line(fd, "{\"ok\":false,\"error\":\"too many connections\"}");
+            shutdown(fd, SHUT_WR);   /* no drain here: it would stall the accept loop */
+            close(fd);
+            continue;
+        }
+        conn_t *c = malloc(sizeof *c);
+        pthread_t th;
+        if (c) {
+            c->fd = fd; c->handler = handler; c->ctx = ctx;
+        }
+        if (!c || pthread_create(&th, NULL, conn_main, c) != 0) {
+            free(c);
+            close(fd);
+            pthread_mutex_lock(&count_mu);
+            active--;
+            pthread_mutex_unlock(&count_mu);
+            continue;
+        }
+        pthread_detach(th);
+    }
+}
