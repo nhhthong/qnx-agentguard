@@ -1,0 +1,10 @@
+*.key
+secrets/
+config/llm.conf
+build/
+output/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.work/proof/

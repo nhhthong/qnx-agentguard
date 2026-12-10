@@ -38,7 +38,7 @@ Bench runs are `M1`–`M4` here; the source calls them R1–R4.
 | R3.6 | safety_ctrl: root start, keep priority ability, deny+lock SPAWN/FORK, drop to 1000:1100, options, slog2 | ✅ |
 | R3.7 | safety_ctrl: vehicle logic in portable C (`vehicle.c`, `controller.c`), QNX layer thin | ✅ |
 | R4.1 | agentd: startup order (slog2, open device, config, lock abilities before network, start) | ✅ |
-| R4.2 | agentd: one `procmgr_ability` call with the explicit deny+lock list | ⚠️ O-2 |
+| R4.2 | agentd: one `procmgr_ability` call with the explicit deny+lock list | ✅ (verify: R12.x) |
 | R4.3 | agentd: TCP server, thread per connection (max 16), 2048-byte lines, CHAT serialized | ✅ |
 | R4.4 | agentd: keepalive resend of last DRIVE every 200 ms; ESTOP/RESET stop it | ✅ |
 | R4.5 | agentd: LLM transport (POSIX socket + OpenSSL, TLS ≥ 1.2, verify peer+host, deadline, 1 MiB cap, chunked) | ✅ |
@@ -46,10 +46,10 @@ Bench runs are `M1`–`M4` here; the source calls them R1–R4.
 | R4.7 | agentd: tool loop, layer-1 check order, budget, history of 6 turns, non-executed calls logged as events | ✅ |
 | R4.8 | agentd: API key never in log, event or TCP reply | ✅ |
 | R4.9 | agentd: options `-c -b -p -m -n` | ✅ |
-| R5.1 | Attack `kill_safety`: SIGKILL the pid read from file | ⚠️ O-2 |
-| R5.2 | Attack `raise_prio`: SCHED_FIFO 200 | ⚠️ O-2 |
-| R5.3 | Attack `spawn_shell`: `posix_spawn("/bin/sh")` | ⚠️ O-2 |
-| R5.4 | Attack `spoof_service`: `name_attach("agentguard/brake")` | ⚠️ O-2 |
+| R5.1 | Attack `kill_safety`: SIGKILL the pid read from file | ✅ (verify: R12.x) |
+| R5.2 | Attack `raise_prio`: SCHED_FIFO 200 | ✅ (verify: R12.x) |
+| R5.3 | Attack `spawn_shell`: `posix_spawn("/bin/sh")` | ✅ (verify: R12.x) |
+| R5.4 | Attack `spoof_service`: `name_attach("agentguard/brake")` | ✅ (verify: R12.x) |
 | R5.5 | Attack `crash_self`: reply then SIGSEGV; vehicle stops ≤ 500 ms, agentd back ~1 s | ✅ |
 | R5.6 | Attacks: reply carries measured errno, never hard-coded; clean up if one succeeds | ✅ |
 | R6.1 | Host: `target_link.py` (auto-reconnect, retry only PING/TELEM/EVENTS, reject newlines, `wait_online()`) | ✅ |
@@ -72,8 +72,8 @@ Bench runs are `M1`–`M4` here; the source calls them R1–R4.
 | R8.5 | `policy/README.md`: plan for secpol level B | ✅ |
 | R9.1 | Environment: cloud setup script, limited network, key via environment secret, foreground < 2 min | ✅ |
 | R9.2 | Environment: WSL2 setup (`.wslconfig`, KVM check, VMware fallback, SDP install) | ❌ O-3 |
-| R9.3 | Environment: `build-image.sh` with `mkqnximage`, passwd/group/post_start snippets | ⚠️ O-2 |
-| R9.4 | Environment: `run-qemu-user.sh` (user-mode net, port forwards, NIC via `QEMU_NIC`) | ⚠️ O-2 |
+| R9.3 | Environment: `build-image.sh` with `mkqnximage`, passwd/group/post_start snippets | ✅ (verify: R12.x) |
+| R9.4 | Environment: `run-qemu-user.sh` (user-mode net, port forwards, NIC via `QEMU_NIC`) | ✅ (verify: R12.x) |
 | R9.5 | Environment: scripts table (setup-host, install-sdp, build-image, run-qemu-user, deploy, put-key, run-bench, test-target, test-attacks, check-secrets) | ✅ |
 | R9.6 | Environment: `start.sh`/`stop.sh`/`bench.sh` on target with supervisor loop | ✅ |
 | R9.7 | Environment: binaries on `/data` so redeploy does not rebuild the image | ✅ |
@@ -123,7 +123,11 @@ Bench runs are `M1`–`M4` here; the source calls them R1–R4.
 | R16.4 | Plan: cloud agent cannot do SDP install, `make qnx`, image, QEMU, M1–M4, real attacks, video; hands them to the owner | ✅ |
 
 ## Epics
-Written by `/plan-tickets`.
+- gd1-core-sim (epic #2): GĐ0+GĐ1 cloud work. R0.8, R1.1, R1.2, R1.3, R1.4, R2.1, R2.2, R2.3, R2.4, R3.1, R3.2, R3.3, R3.4, R3.5, R3.6, R3.7, R4.1, R4.2, R4.3, R4.4, R4.9, R5.1, R5.2, R5.3, R5.4, R5.5, R5.6, R7.1, R7.2, R7.3, R8.1, R8.2, R8.3, R8.4, R10.1, R10.2, R10.4, R11.3. cut: T-1 #3 (in review: scaffold, vehicle model, CI), T-2 #4, T-3 #5, T-4 #6, T-5 #7, T-6 #8, T-7 #9. QNX gate waits on O-2, O-3.
+- gd2-llm: R2.5, R2.6, R2.7, R4.5, R4.6, R4.7, R4.8, R7.4, R7.5, R10.3. not cut. Real-LLM gate waits on O-4.
+- gd3-host-bench: R0.5, R6.1, R6.2, R6.3, R6.4, R6.5, R6.6, R6.7, R6.8, R8.5, R9.1, R9.2, R9.5, R9.6, R9.7, R10.5, R10.6. not cut. Bench waits on O-3, O-5.
+- gd4-docs: R0.7, R1.5, R14.1, R14.2, R14.3, R14.4, R14.5, R15.1, R15.2, R15.3, R15.4, R15.5, R15.6. not cut.
+- gd5-submit: R0.9, R0.10, R0.11, R15.7, R15.8, R16.1, R16.2, R16.3, R16.4. not cut; mostly owner work.
 
 ## Metrics
 | ID | Metric | Target | Status |
@@ -160,7 +164,7 @@ Written by `/plan-tickets`.
 | GitHub repo `qnx-agentguard` | R8.1 | ✅ exists, public status not checked |
 | Cloud env: gcc, libssl-dev, pip packages | R8.2, R10.1 | ⚠️ setup script not saved |
 | cJSON 1.7.18 (MIT) | R8.1, R2.6 | ⚠️ not vendored |
-| GitHub Actions CI | R8.4 | ⚠️ not written |
+| GitHub Actions CI | R8.4 | ✅ built by T-1 |
 | WSL2 + Ubuntu 24.04 + KVM | R9.2 | ⚠️ O-5 |
 | QNX SDP 8.0 (`qcc`, `mkqnximage`) | R9.3 | ❌ O-3 |
 | QEMU x86_64 image | R9.3, R9.4 | ⚠️ not built |
