@@ -4,12 +4,12 @@
 **Parent:** gd1-core-sim
 **Requirements:** R0.8, R2.1, R2.2, R3.1, R3.2, R3.3, R3.7, R8.1, R8.2, R8.3, R8.4, R10.1, R11.3
 **Blocked by:** None (can start immediately)
-**Status:** in-review
+**Status:** done
 **Tracker:** #3
 **New infrastructure:** Makefile (`host`, `test-host`, `test`), GitHub Actions CI, `scripts/check-secrets.sh`
 **Files:** include/agentguard_proto.h, target/core/vehicle.h, target/core/vehicle.c, target/tests/test_core.c, Makefile, .github/workflows/ci.yml, .gitignore, LICENSE, scripts/check-secrets.sh, scripts/test-check-secrets.sh
 **Proof:** `make test-host` builds with ASan+UBSan and prints all vehicle tests passing; `scripts/check-secrets.sh` exits 0; CI green on the PR
-**Step:** deliver
+**Step:** close
 **Base:** 0547d23
 **Baseline:** none: no code at Base
 
