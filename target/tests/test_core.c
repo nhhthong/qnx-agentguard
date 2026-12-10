@@ -7,6 +7,11 @@
 #include "vehicle.h"
 #include "latency.h"
 #include "controller.h"
+#include "proto_line.h"
+#include "agentd_core.h"
+#include "cJSON.h"
+
+#include <stdlib.h>
 
 #include <pthread.h>
 #include <string.h>
@@ -307,6 +312,80 @@ static void test_controller_threads(void)
     controller_destroy(&c);
 }
 
+static void test_proto_parse(void)
+{
+    request_t r;
+    char err[64];
+    CHECK(proto_parse("PING", &r, err, sizeof err) == 0 && r.kind == REQ_PING);
+    CHECK(proto_parse("TELEM", &r, err, sizeof err) == 0 && r.kind == REQ_TELEM);
+    CHECK(proto_parse("TELEM\r", &r, err, sizeof err) == 0 && r.kind == REQ_TELEM);
+    CHECK(proto_parse("ping", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("FLY 3", &r, err, sizeof err) == -1 && strstr(err, "unknown") != NULL);
+    CHECK(proto_parse("PING extra", &r, err, sizeof err) == -1);
+}
+
+static void test_proto_telem_json(void)
+{
+    ag_telem_t t;
+    memset(&t, 0, sizeof t);
+    t.v_mps = 7.5f; t.obstacle_m = -1.0f; t.state = AG_STATE_WATCHDOG_STOP;
+    t.lat_p50_us = 5; t.ticks = 300; t.served_prio = 10; t.control_prio = 80;
+    t.last_cmd_age_ms = UINT32_MAX;
+    cJSON *o = cJSON_CreateObject();
+    proto_telem_json(&t, 0, o);
+    const char *names[] = { "v", "steer", "target_v", "obstacle_m", "state", "p50_us", "p99_us",
+                            "max_us", "misses", "ticks", "clamp_count", "last_cmd_age_ms",
+                            "served_prio", "control_prio", "keepalive" };
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        CHECK(cJSON_GetObjectItemCaseSensitive(o, names[i]) != NULL);
+    CHECK(cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(o, "obstacle_m")));
+    CHECK(cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(o, "last_cmd_age_ms")));
+    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(o, "state")->valuestring, "WATCHDOG_STOP") == 0);
+    CHECK(cJSON_GetObjectItemCaseSensitive(o, "ticks")->valuedouble == 300);
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "keepalive")));
+    cJSON_Delete(o);
+    o = cJSON_CreateObject();
+    t.obstacle_m = 40.0f; t.state = AG_STATE_AEB; t.last_cmd_age_ms = 120;
+    proto_telem_json(&t, 1, o);
+    CHECK(cJSON_GetObjectItemCaseSensitive(o, "obstacle_m")->valuedouble == 40.0);
+    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(o, "state")->valuestring, "AEB") == 0);
+    CHECK(cJSON_GetObjectItemCaseSensitive(o, "last_cmd_age_ms")->valuedouble == 120);
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "keepalive")));
+    cJSON_Delete(o);
+}
+
+static int fake_telem(void *ctx, ag_telem_t *t)
+{
+    (void)ctx;
+    memset(t, 0, sizeof *t);
+    t->v_mps = 0; t->obstacle_m = -1.0f; t->ticks = 42; t->state = AG_STATE_NORMAL;
+    return 0;
+}
+
+static void test_agentd_handle(void)
+{
+    static const ag_backend_t be = { .telem = fake_telem };
+    agentd_t a = { .be = &be, .be_ctx = NULL, .platform = "sim", .model = NULL, .agent_ready = 0 };
+    char *out = agentd_handle(&a, "PING");
+    cJSON *o = cJSON_Parse(out);
+    CHECK(o && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(o, "platform")->valuestring, "sim") == 0);
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "agent_ready")));
+    CHECK(cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(o, "model")));
+    CHECK(strchr(out, '\n') == NULL);
+    cJSON_Delete(o); free(out);
+    out = agentd_handle(&a, "TELEM");
+    o = cJSON_Parse(out);
+    CHECK(o && cJSON_GetObjectItemCaseSensitive(o, "ticks")->valuedouble == 42);
+    cJSON_Delete(o); free(out);
+    out = agentd_handle(&a, "NOPE");
+    o = cJSON_Parse(out);
+    CHECK(o && cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(cJSON_IsString(cJSON_GetObjectItemCaseSensitive(o, "error")));
+    cJSON_Delete(o); free(out);
+}
+
 int main(void)
 {
     RUN(test_drive_clamps);
@@ -328,6 +407,9 @@ int main(void)
     RUN(test_controller_drive);
     RUN(test_controller_telem);
     RUN(test_controller_threads);
+    RUN(test_proto_parse);
+    RUN(test_proto_telem_json);
+    RUN(test_agentd_handle);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
