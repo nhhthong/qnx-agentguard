@@ -3,7 +3,7 @@
 **Type:** feature
 **Parent:** gd1-core-sim
 **Requirements:** R5.5, R7.2, R7.3
-**Blocked by:** T-5
+**Blocked by:** T-4, T-10
 **Status:** ready
 **Tracker:** #8
 **New infrastructure:** none
@@ -17,7 +17,7 @@
 
 - [ ] Simulated attacks never touch real processes and never return an errno
 - [ ] crash_self: reply sent before the simulated death; 1 s refusal window; watchdog stops the car
-- [ ] Tests for both
+- [ ] Tests for both, plus a check that sim sources call no real `kill`, `posix_spawn` or `name_attach`
 
 ## Test plan (added by /dev:implement-ticket)
 
