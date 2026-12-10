@@ -76,6 +76,47 @@ When requirements, APIs, behavior, or design options are unclear:
 
 Standalone skills from [nhhthong/skills](https://github.com/nhhthong/skills) live in `.claude/skills/`. Invoke as `/<skill-name>` (e.g. `/setup-repo`, `/ask-me`). In skill text, `<skills folder>` means `.claude/skills`.
 
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues (`nhhthong/qnx-agentguard`), via `gh`. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### Workflow
+
+Mode `empowerment`, storage `in-repo`, delivery `pr` (branch `feature/{ticket-id}_{slug}`, one PR per ticket); notes in `.work/notes.md`, spec index in `.work/spec-index.md`. See `docs/agents/workflow.md`.
+
+## 7. QNX AgentGuard rules
+
+Spec: `docs/SPEC.md`. When the spec and the code disagree, follow the spec and say so in the PR.
+
+**Scope**
+- Build only what the spec lists. No MCP server, Telegram, Ollama or ARM hardware before submission.
+- Keep `target/core` portable C11: no QNX headers there. QNX-only code lives in `target/qnx/`.
+- Every QNX API call you could not compile with qcc gets a `/* verify on QNX */` comment.
+
+**Evidence and honesty**
+- Never hard-code an errno, a latency or a test result. Attack replies carry the errno measured at run time.
+- The simulator never claims isolation: its attacks return `"simulated": true` and error `"SIMULATED"`.
+- README result tables stay "pending" until filled from `bench/results/` or `output/` produced on QNX.
+- The mock LLM is always reported as model `mock`.
+
+**Secrets**
+- Never commit, log, print or return over TCP an API key. Keys live in `*.key` or `secrets/` (git-ignored).
+- Run `scripts/check-secrets.sh` before every commit.
+
+**Workflow**
+- One branch and PR per ticket (`feature/{ticket-id}_{slug}`). `make test` and `make qnx-check` must pass before a PR.
+- New behaviour needs a test: C core -> `target/tests/test_core.c`, protocol/host -> `host/tests/`.
+- Foreground commands must finish in under 2 minutes; long runs go in the background.
+- English for code, comments, README and commit messages. MIT header (SPDX) in every source file.
+- Do not add third-party logos or trademarks to the UI, docs or video assets.
+- After each PR, list the `verify on QNX` spots for the owner.
+
 ---
 
 **These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.
