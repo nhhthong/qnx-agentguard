@@ -5,7 +5,7 @@ CPPFLAGS = -D_POSIX_C_SOURCE=200809L -DAG_HAVE_TLS -Iinclude -Itarget/core
 LDLIBS   = -lssl -lcrypto -lpthread -lm
 SAN      = -fsanitize=address,undefined -fno-omit-frame-pointer
 
-CORE_SRC = target/core/vehicle.c
+CORE_SRC = target/core/vehicle.c target/core/latency.c target/core/controller.c
 TEST_SRC = target/tests/test_core.c
 B        = build/host
 
