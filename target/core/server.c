@@ -78,9 +78,14 @@ static void *conn_main(void *arg)
         for (size_t i = 0; i < used && !closing; i++) {
             if (buf[i] != '\n') continue;
             buf[i] = '\0';
-            char *reply = c.handler(c.ctx, buf + start);
-            closing = send_line(c.fd, reply) != 0;
-            free(reply);
+            if (memchr(buf + start, '\0', i - start)) {   /* a C string would drop the rest */
+                closing = send_line(c.fd,
+                    "{\"ok\":false,\"error\":\"NUL byte in request\"}") != 0;
+            } else {
+                char *reply = c.handler(c.ctx, buf + start);
+                closing = send_line(c.fd, reply) != 0;
+                free(reply);
+            }
             start = i + 1;
         }
         if (closing) break;

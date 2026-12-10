@@ -51,6 +51,15 @@ def test_unknown(agsim):
     assert r["ok"] is False and r["error"]
 
 
+def test_nul_byte(agsim):
+    c = Conn(agsim)
+    c.s.sendall(b"PING\x00garbage\n")
+    r = json.loads(c.f.readline())
+    assert r["ok"] is False and "NUL" in r["error"]
+    assert c.ask("PING")["ok"] is True   # connection stays usable
+    c.close()
+
+
 def test_long_line(agsim):
     c = Conn(agsim)
     c.s.sendall(b"A" * 3000 + b"\n")

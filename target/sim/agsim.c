@@ -13,7 +13,6 @@
 #include "controller.h"
 #include "server.h"
 
-#define SIM_SERVED_PRIO 10   /* the agent's priority on the target (spec: agentd at 10) */
 
 static controller_t ctl;
 
