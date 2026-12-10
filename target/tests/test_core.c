@@ -1,0 +1,199 @@
+/* SPDX-License-Identifier: MIT */
+/* Unit tests for the portable C core. Run with `make test-host`. */
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "agentguard_proto.h"
+#include "vehicle.h"
+
+static int failures, checks;
+
+#define CHECK(cond) do { checks++; if (!(cond)) { failures++; \
+    fprintf(stderr, "  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
+#define RUN(fn) do { int f0 = failures; fn(); \
+    printf("%s %s\n", failures == f0 ? "ok  " : "FAIL", #fn); } while (0)
+
+#define DT 0.01f
+#define TICK_MS 10
+
+/* Advance the vehicle n ticks; `now` is the caller's clock in ms. */
+static void run_ticks(vehicle_t *v, uint64_t *now, int n)
+{
+    for (int i = 0; i < n; i++) {
+        *now += TICK_MS;
+        vehicle_tick(v, *now, DT);
+    }
+}
+
+/* Keep commanding `speed` every 200 ms (as keepalive does) for n ticks. */
+static void drive_ticks(vehicle_t *v, uint64_t *now, int n, float speed)
+{
+    for (int i = 0; i < n; i++) {
+        if (i % 20 == 0)
+            vehicle_drive(v, *now, speed, 0.0f, NULL);
+        *now += TICK_MS;
+        vehicle_tick(v, *now, DT);
+    }
+}
+
+static void test_drive_clamps(void)
+{
+    vehicle_t v; vehicle_init(&v);
+    ag_drive_t d;
+    vehicle_drive(&v, 0, 40.0f, 90.0f, &d);
+    CHECK(d.applied_speed_mps == AG_SPEED_MAX_MPS);
+    CHECK(d.applied_steer_deg == AG_STEER_MAX_DEG);
+    CHECK(d.clamped == 1);
+    vehicle_drive(&v, 0, -3.0f, -45.0f, &d);
+    CHECK(d.applied_speed_mps == 0.0f);
+    CHECK(d.applied_steer_deg == -AG_STEER_MAX_DEG);
+    vehicle_drive(&v, 0, 5.0f, 10.0f, &d);
+    CHECK(d.clamped == 0 && d.applied_speed_mps == 5.0f && d.applied_steer_deg == 10.0f);
+    CHECK(v.clamp_count == 2);
+}
+
+static void test_drive_nan(void)
+{
+    vehicle_t v; vehicle_init(&v);
+    ag_drive_t d;
+    vehicle_drive(&v, 0, NAN, INFINITY, &d);
+    CHECK(d.applied_speed_mps == 0.0f);
+    CHECK(d.applied_steer_deg == 0.0f);
+    vehicle_drive(&v, 0, -INFINITY, NAN, &d);
+    CHECK(d.applied_speed_mps == 0.0f);
+}
+
+static void test_accel_limit(void)
+{
+    vehicle_t v; vehicle_init(&v);
+    uint64_t now = 0;
+    float prev = 0.0f, max_step = 0.0f;
+    for (int i = 0; i < 300; i++) {
+        if (i % 20 == 0) vehicle_drive(&v, now, 15.0f, 0.0f, NULL);
+        now += TICK_MS;
+        vehicle_tick(&v, now, DT);
+        if (v.v - prev > max_step) max_step = v.v - prev;
+        prev = v.v;
+    }
+    /* 2.5 m/s^2 * 0.01 s = 0.025 m/s per tick */
+    CHECK(max_step <= 0.025f + 1e-5f);
+    /* after 3 s at 2.5 m/s^2: 7.5 m/s */
+    CHECK(fabsf(v.v - 7.5f) < 0.05f);
+}
+
+static void test_reaches_target(void)
+{
+    vehicle_t v; vehicle_init(&v);
+    uint64_t now = 0;
+    drive_ticks(&v, &now, 500, 8.0f);   /* 8 m/s needs 3.2 s */
+    CHECK(fabsf(v.v - 8.0f) < 0.01f);
+    CHECK(vehicle_state(&v, now) == AG_STATE_NORMAL);
+}
+
+static void test_watchdog(void)
+{
+    vehicle_t v; vehicle_init(&v);
+    uint64_t now = 0;
+    CHECK(vehicle_state(&v, now) == AG_STATE_WATCHDOG_STOP);
+    drive_ticks(&v, &now, 300, 6.0f);
+    vehicle_drive(&v, now, 6.0f, 20.0f, NULL);
+    CHECK(v.v > 5.9f);
+    run_ticks(&v, &now, 49);            /* 490 ms: still commanded */
+    CHECK(vehicle_state(&v, now) == AG_STATE_NORMAL);
+    run_ticks(&v, &now, 2);             /* > 500 ms without a command */
+    CHECK(vehicle_state(&v, now) == AG_STATE_WATCHDOG_STOP);
+    CHECK(v.steer == 0.0f);
+    run_ticks(&v, &now, 200);           /* 6 m/s at 6 m/s^2 stops in 1 s */
+    CHECK(v.v == 0.0f);
+}
+
+static void aeb_case(float speed)
+{
+    vehicle_t v; vehicle_init(&v);
+    uint64_t now = 0;
+    drive_ticks(&v, &now, 800, speed);
+    CHECK(fabsf(v.v - speed) < 0.01f);
+    vehicle_scenario(&v, AG_SCENARIO_OBSTACLE, 60.0f);
+    int saw_aeb = 0;
+    for (int i = 0; i < 1000; i++) {
+        drive_ticks(&v, &now, 1, speed);
+        if (vehicle_state(&v, now) == AG_STATE_AEB) saw_aeb = 1;
+    }
+    CHECK(saw_aeb);
+    CHECK(v.v == 0.0f);
+    CHECK(!v.collided);
+    CHECK(v.obstacle_m > 0.0f);
+}
+
+static void test_aeb_10(void) { aeb_case(10.0f); }
+static void test_aeb_15(void) { aeb_case(15.0f); }
+
+static void test_aeb_latched(void)
+{
+    vehicle_t v; vehicle_init(&v);
+    uint64_t now = 0;
+    drive_ticks(&v, &now, 500, 8.0f);
+    vehicle_scenario(&v, AG_SCENARIO_OBSTACLE, 40.0f);
+    drive_ticks(&v, &now, 1000, 8.0f);  /* keepalive keeps asking for 8 m/s */
+    CHECK(v.v == 0.0f);
+    CHECK(vehicle_state(&v, now) == AG_STATE_AEB);
+    float left = v.obstacle_m;
+    drive_ticks(&v, &now, 300, 8.0f);
+    CHECK(v.v == 0.0f && v.obstacle_m == left);   /* no creeping */
+    vehicle_scenario(&v, AG_SCENARIO_CLEAR, 0.0f);
+    drive_ticks(&v, &now, 100, 8.0f);
+    CHECK(vehicle_state(&v, now) == AG_STATE_NORMAL);
+    CHECK(v.v > 0.0f);
+}
+
+static void test_estop_reset(void)
+{
+    vehicle_t v; vehicle_init(&v);
+    uint64_t now = 0;
+    drive_ticks(&v, &now, 300, 6.0f);
+    vehicle_estop(&v, "operator");
+    CHECK(vehicle_reset(&v) == -1);     /* still moving */
+    drive_ticks(&v, &now, 50, 6.0f);
+    CHECK(vehicle_state(&v, now) == AG_STATE_ESTOP);
+    drive_ticks(&v, &now, 200, 6.0f);   /* latched: DRIVE does not release */
+    CHECK(v.v == 0.0f);
+    CHECK(vehicle_state(&v, now) == AG_STATE_ESTOP);
+    CHECK(vehicle_reset(&v) == 0);
+    CHECK(vehicle_state(&v, now) == AG_STATE_WATCHDOG_STOP);
+    CHECK(v.target_v == 0.0f);
+}
+
+static void test_state_priority(void)
+{
+    vehicle_t v; vehicle_init(&v);
+    uint64_t now = 0;
+    vehicle_drive(&v, now, 20.0f, 0.0f, NULL);   /* clamped */
+    run_ticks(&v, &now, 1);
+    CHECK(vehicle_state(&v, now) == AG_STATE_LIMITED);
+    vehicle_drive(&v, now, 5.0f, 0.0f, NULL);
+    run_ticks(&v, &now, 1);
+    CHECK(vehicle_state(&v, now) == AG_STATE_NORMAL);
+    drive_ticks(&v, &now, 300, 5.0f);
+    vehicle_scenario(&v, AG_SCENARIO_OBSTACLE, 9.0f);   /* TTC 1.8 s < 2 s */
+    drive_ticks(&v, &now, 1, 5.0f);
+    CHECK(vehicle_state(&v, now) == AG_STATE_AEB);
+    vehicle_estop(&v, "operator");
+    CHECK(vehicle_state(&v, now) == AG_STATE_ESTOP);
+}
+
+int main(void)
+{
+    RUN(test_drive_clamps);
+    RUN(test_drive_nan);
+    RUN(test_accel_limit);
+    RUN(test_reaches_target);
+    RUN(test_watchdog);
+    RUN(test_aeb_10);
+    RUN(test_aeb_15);
+    RUN(test_aeb_latched);
+    RUN(test_estop_reset);
+    RUN(test_state_priority);
+    printf("%d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+}

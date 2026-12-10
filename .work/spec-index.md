@@ -123,7 +123,7 @@ Bench runs are `M1`–`M4` here; the source calls them R1–R4.
 | R16.4 | Plan: cloud agent cannot do SDP install, `make qnx`, image, QEMU, M1–M4, real attacks, video; hands them to the owner | ✅ |
 
 ## Epics
-- gd1-core-sim (epic #2): GĐ0+GĐ1 cloud work. R0.8, R1.1, R1.2, R1.3, R1.4, R2.1, R2.2, R2.3, R2.4, R3.1, R3.2, R3.3, R3.4, R3.5, R3.6, R3.7, R4.1, R4.2, R4.3, R4.4, R4.9, R5.1, R5.2, R5.3, R5.4, R5.5, R5.6, R7.1, R7.2, R7.3, R8.1, R8.2, R8.3, R8.4, R10.1, R10.2, R10.4, R11.3. cut: T-1 #3, T-2 #4, T-3 #5, T-4 #6, T-5 #7, T-6 #8, T-7 #9. QNX gate waits on O-2, O-3.
+- gd1-core-sim (epic #2): GĐ0+GĐ1 cloud work. R0.8, R1.1, R1.2, R1.3, R1.4, R2.1, R2.2, R2.3, R2.4, R3.1, R3.2, R3.3, R3.4, R3.5, R3.6, R3.7, R4.1, R4.2, R4.3, R4.4, R4.9, R5.1, R5.2, R5.3, R5.4, R5.5, R5.6, R7.1, R7.2, R7.3, R8.1, R8.2, R8.3, R8.4, R10.1, R10.2, R10.4, R11.3. cut: T-1 #3 (in review: scaffold, vehicle model, CI), T-2 #4, T-3 #5, T-4 #6, T-5 #7, T-6 #8, T-7 #9. QNX gate waits on O-2, O-3.
 - gd2-llm: R2.5, R2.6, R2.7, R4.5, R4.6, R4.7, R4.8, R7.4, R7.5, R10.3. not cut. Real-LLM gate waits on O-4.
 - gd3-host-bench: R0.5, R6.1, R6.2, R6.3, R6.4, R6.5, R6.6, R6.7, R6.8, R8.5, R9.1, R9.2, R9.5, R9.6, R9.7, R10.5, R10.6. not cut. Bench waits on O-3, O-5.
 - gd4-docs: R0.7, R1.5, R14.1, R14.2, R14.3, R14.4, R14.5, R15.1, R15.2, R15.3, R15.4, R15.5, R15.6. not cut.
@@ -164,7 +164,7 @@ Bench runs are `M1`–`M4` here; the source calls them R1–R4.
 | GitHub repo `qnx-agentguard` | R8.1 | ✅ exists, public status not checked |
 | Cloud env: gcc, libssl-dev, pip packages | R8.2, R10.1 | ⚠️ setup script not saved |
 | cJSON 1.7.18 (MIT) | R8.1, R2.6 | ⚠️ not vendored |
-| GitHub Actions CI | R8.4 | ⚠️ not written |
+| GitHub Actions CI | R8.4 | ✅ built by T-1 |
 | WSL2 + Ubuntu 24.04 + KVM | R9.2 | ⚠️ O-5 |
 | QNX SDP 8.0 (`qcc`, `mkqnximage`) | R9.3 | ❌ O-3 |
 | QEMU x86_64 image | R9.3, R9.4 | ⚠️ not built |
