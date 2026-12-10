@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Fails when git tracks a key file, secrets/, config/llm.conf, or a string that looks like an API key.
+# Fails when git tracks a key file, secrets/, llm.conf (any folder), or a string that looks like an API key.
 set -euo pipefail
 cd "${1:-.}"
 status=0
-bad_paths=$(git ls-files | grep -E '(\.key$|(^|/)secrets/|^config/llm\.conf$)' || true)
+bad_paths=$(git ls-files | grep -E '(\.key$|(^|/)secrets/|(^|/)llm\.conf$)' || true)
 if [ -n "$bad_paths" ]; then
     echo "check-secrets: tracked secret files:"; echo "$bad_paths"; status=1
 fi

@@ -59,5 +59,14 @@ Decisions:
 - ASK: steering follows the command at once (spec gives no steering rate)? -> yes; goes to 0 under watchdog as the spec says.
 - ASK: `make host` builds only `test_core` for now? -> yes; `agsim`, `test-py`, `qnx-check`, `qnx` arrive with T-5/T-3 (R8.2 partly met).
 Notes: tests and implementation were written in one pass, then run; the first run went red on a test arithmetic error (TTC exactly 2.0 s at 10 m/5 m/s is not < 2 s), fixed in the test (9 m).
-Follow-ups: CI must go green on the PR.
+Review (`/review-code`, 5 sub-agents: Standards, Spec, Impact on sonnet; Adversary inputs on opus, timing on sonnet). Fixed after review:
+- Watchdog false stop when a command is stamped a few ms after the tick's clock reading (unsigned wrap in `watchdog()`); new `test_clock_skew`, seen red before the fix.
+- `check-secrets.sh` now catches a tracked `llm.conf` in any folder (spec: "`llm.conf`"); `llm.conf.example` still passes; 2 new smoke cases.
+- `/* verify on QNX */` on the devctl macros in `include/agentguard_proto.h`.
+- Unused `<string.h>` removed; `.work/proof/` git-ignored.
+Re-run: `make test` → `48 checks, 0 failures`, check-secrets smoke 7/7 ok; `scripts/check-secrets.sh` → clean. Verdict: VERIFIED.
+Consider (left for owner): `vehicle_tick` with dt = 0 or NaN makes `v` NaN for good (AEB and clamps stop working); production passes a constant 0.01, so no guard was added.
+Noted: AEB arms only above 0.05 m/s (spec step 3), so creeping at ≤ 0.05 m/s or starting ≤ 2 mm from an obstacle ends in `collided` (I-1).
+verify on QNX: `include/agentguard_proto.h` devctl macros.
+Follow-ups: CI green on PR #10 (run on f3f7d26 passed).
 Applied: test-plan; skip: test-tdd: not loaded, tests written before running the implementation; skip: review-code: subagents reserved for explicit requests, one self-review pass of the diff against the criteria instead; skip: explore-why: no existing code.

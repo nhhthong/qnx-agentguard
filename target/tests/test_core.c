@@ -2,7 +2,6 @@
 /* Unit tests for the portable C core. Run with `make test-host`. */
 #include <math.h>
 #include <stdio.h>
-#include <string.h>
 
 #include "agentguard_proto.h"
 #include "vehicle.h"
@@ -164,6 +163,18 @@ static void test_estop_reset(void)
     CHECK(v.target_v == 0.0f);
 }
 
+static void test_clock_skew(void)
+{
+    vehicle_t v; vehicle_init(&v);
+    uint64_t now = 0;
+    drive_ticks(&v, &now, 300, 6.0f);
+    vehicle_drive(&v, now + 2, 6.0f, 0.0f, NULL);   /* command thread's clock 2 ms ahead */
+    CHECK(vehicle_state(&v, now) == AG_STATE_NORMAL);
+    float before = v.v;
+    run_ticks(&v, &now, 1);
+    CHECK(v.v >= before);
+}
+
 static void test_state_priority(void)
 {
     vehicle_t v; vehicle_init(&v);
@@ -193,6 +204,7 @@ int main(void)
     RUN(test_aeb_15);
     RUN(test_aeb_latched);
     RUN(test_estop_reset);
+    RUN(test_clock_skew);
     RUN(test_state_priority);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

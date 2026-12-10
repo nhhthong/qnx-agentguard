@@ -48,6 +48,7 @@ typedef struct {
 } ag_telem_t;
 
 #ifdef __QNX__
+/* verify on QNX: __DIOTF/__DIOT/__DIOF/__DION and _DCMD_MISC from <devctl.h> */
 #include <devctl.h>
 #define DCMD_AG_DRIVE    __DIOTF(_DCMD_MISC, 0x41, ag_drive_t)
 #define DCMD_AG_ESTOP    __DIOT(_DCMD_MISC, 0x42, ag_estop_t)

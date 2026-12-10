@@ -16,7 +16,8 @@ static float finite_or_zero(float x)
 
 static int watchdog(const vehicle_t *v, uint64_t now_ms)
 {
-    return !v->has_cmd || now_ms - v->last_cmd_ms > AG_WATCHDOG_MS;
+    /* A command stamped after the tick's clock reading is fresh, not 2^64 ms old. */
+    return !v->has_cmd || (now_ms > v->last_cmd_ms && now_ms - v->last_cmd_ms > AG_WATCHDOG_MS);
 }
 
 void vehicle_init(vehicle_t *v)
