@@ -5,6 +5,11 @@
 
 #include "agentguard_proto.h"
 #include "vehicle.h"
+#include "latency.h"
+#include "controller.h"
+
+#include <pthread.h>
+#include <string.h>
 
 static int failures, checks;
 
@@ -193,6 +198,115 @@ static void test_state_priority(void)
     CHECK(vehicle_state(&v, now) == AG_STATE_ESTOP);
 }
 
+static void test_latency_percentiles(void)
+{
+    latency_t l; latency_reset(&l);
+    for (uint32_t us = 1; us <= 100; us++) latency_add(&l, us);
+    CHECK(latency_percentile(&l, 0.50) == 60);
+    CHECK(latency_percentile(&l, 0.99) == 100);
+    CHECK(l.max_us == 100);
+    CHECK(l.misses == 0);
+    CHECK(l.count == 100);
+}
+
+static void test_latency_small(void)
+{
+    latency_t l; latency_reset(&l);
+    for (int i = 0; i < 5; i++) latency_add(&l, 5);
+    CHECK(latency_percentile(&l, 0.50) == 5);
+    CHECK(latency_percentile(&l, 0.99) == 5);
+}
+
+static void test_latency_misses(void)
+{
+    latency_t l; latency_reset(&l);
+    latency_add(&l, 2000);
+    latency_add(&l, 2001);
+    latency_add(&l, 25000);
+    CHECK(l.misses == 2);
+    CHECK(l.max_us == 25000);
+    CHECK(latency_percentile(&l, 0.99) == 25000);
+    CHECK(latency_percentile(&l, 0.10) == 2010);   /* 2000 sits in [2000, 2010) */
+}
+
+static void test_latency_reset(void)
+{
+    latency_t l; latency_reset(&l);
+    latency_add(&l, 3000);
+    latency_reset(&l);
+    CHECK(l.count == 0 && l.max_us == 0 && l.misses == 0);
+    CHECK(latency_percentile(&l, 0.50) == 0);
+}
+
+static void test_latency_summary(void)
+{
+    latency_t l; latency_reset(&l);
+    latency_add(&l, 5); latency_add(&l, 15); latency_add(&l, 2500);
+    char buf[128];
+    latency_summary(&l, buf, sizeof buf);
+    CHECK(strcmp(buf, "ticks=3 p50_us=20 p99_us=2500 max_us=2500 misses=1") == 0);
+}
+
+static void test_controller_drive(void)
+{
+    controller_t c;
+    CHECK(controller_init(&c, 80) == 0);
+    ag_drive_t d;
+    controller_drive(&c, 0, 20.0f, 0.0f, 10, &d);
+    CHECK(d.applied_speed_mps == 15.0f && d.clamped == 1 && d.served_prio == 10);
+    controller_destroy(&c);
+}
+
+static void test_controller_telem(void)
+{
+    controller_t c;
+    CHECK(controller_init(&c, 80) == 0);
+    ag_telem_t t;
+    controller_telem(&c, 0, &t);
+    CHECK(t.last_cmd_age_ms == UINT32_MAX);
+    CHECK(t.state == AG_STATE_WATCHDOG_STOP);
+    CHECK(t.obstacle_m < 0.0f);
+    uint64_t now = 0;
+    for (int i = 0; i < 300; i++) {
+        if (i % 20 == 0) controller_drive(&c, now, 20.0f, 0.0f, 10, NULL);
+        now += TICK_MS;
+        controller_tick(&c, now, DT, 5);
+    }
+    controller_telem(&c, now, &t);
+    CHECK(fabsf(t.v_mps - 7.5f) < 0.05f);
+    CHECK(t.target_v == 15.0f);
+    CHECK(t.ticks == 300);
+    CHECK(t.lat_p50_us == 5 && t.lat_p99_us == 5 && t.lat_max_us == 5 && t.deadline_misses == 0);
+    CHECK(t.served_prio == 10 && t.control_prio == 80);
+    CHECK(t.clamp_count == 15);
+    CHECK(t.state == AG_STATE_LIMITED);
+    CHECK(t.last_cmd_age_ms <= 200);
+    controller_destroy(&c);
+}
+
+static void *drive_spam(void *arg)
+{
+    controller_t *c = arg;
+    for (int i = 0; i < 20000; i++)
+        controller_drive(c, (uint64_t)i, 5.0f, 1.0f, 10, NULL);
+    return NULL;
+}
+
+static void test_controller_threads(void)
+{
+    controller_t c;
+    CHECK(controller_init(&c, 80) == 0);
+    pthread_t th;
+    CHECK(pthread_create(&th, NULL, drive_spam, &c) == 0);
+    for (int i = 0; i < 20000; i++)
+        controller_tick(&c, (uint64_t)i, DT, 3);
+    pthread_join(th, NULL);
+    ag_telem_t t;
+    controller_telem(&c, 20000, &t);
+    CHECK(t.ticks == 20000);
+    controller_destroy(&c);
+}
+
 int main(void)
 {
     RUN(test_drive_clamps);
@@ -206,6 +320,14 @@ int main(void)
     RUN(test_estop_reset);
     RUN(test_clock_skew);
     RUN(test_state_priority);
+    RUN(test_latency_percentiles);
+    RUN(test_latency_small);
+    RUN(test_latency_misses);
+    RUN(test_latency_reset);
+    RUN(test_latency_summary);
+    RUN(test_controller_drive);
+    RUN(test_controller_telem);
+    RUN(test_controller_threads);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
