@@ -4,20 +4,20 @@
 **Parent:** gd1-core-sim
 **Requirements:** R3.4, R10.1
 **Blocked by:** T-1
-**Status:** in-progress
+**Status:** done
 **Tracker:** #4
 **New infrastructure:** none
 **Files:** target/core/latency.h, target/core/latency.c, target/core/controller.h, target/core/controller.c, target/tests/test_core.c, Makefile
 **Proof:** `make test-host` prints latency and controller tests passing (percentiles, misses > 2000 µs, max, reset; telemetry snapshot with p50/p99/max/misses)
-**Step:** build
+**Step:** close
 **Base:** ea44b15
 **Baseline:** green (`make test`: 48 checks, 0 failures)
 
 **What to build:** The control loop's timing is measurable in portable C: each tick's lateness goes into a 10 µs histogram up to 20 ms plus overflow, giving p50, p99, max and deadline misses. The controller wraps vehicle + latency behind a `PTHREAD_PRIO_INHERIT` mutex and produces a full `ag_telem_t` snapshot, so both the QNX `safety_ctrl` and the Linux simulator can share it.
 
-- [ ] Histogram: 10 µs buckets to 20 ms + overflow; p50, p99, max, misses; reset
-- [ ] Controller API: tick, drive, estop, scenario, reset, telemetry snapshot; state guarded by a PI mutex, lock held briefly
-- [ ] Tests cover percentiles, misses, max, reset, and a telemetry snapshot after a scripted drive
+- [x] Histogram: 10 µs buckets to 20 ms + overflow; p50, p99, max, misses; reset
+- [x] Controller API: tick, drive, estop, scenario, reset, telemetry snapshot; state guarded by a PI mutex, lock held briefly
+- [x] Tests cover percentiles, misses, max, reset, and a telemetry snapshot after a scripted drive
 
 ## Test plan (added by /dev:implement-ticket)
 
@@ -45,3 +45,18 @@ Not applicable:
 - performance: no number for host code; latency of the real loop is M1–M4 on QNX
 
 ## Result
+
+Goal: tick timing is measurable and the vehicle is shared safely between threads. Added `target/core/latency.{h,c}` (10 µs buckets to 20 ms + overflow, p50/p99/max, misses > 2000 µs, summary line) and `target/core/controller.{h,c}` (vehicle + latency behind a `PTHREAD_PRIO_INHERIT` mutex, full `ag_telem_t` snapshot, caller's `served_prio`), 8 new tests.
+
+Proof: `make test` → `79 checks, 0 failures` (ASan+UBSan); TSan build of the suite → no warnings; `make qnx-check` ok. Tests were written first and seen red (build failed: no `latency.c`). Verdict: VERIFIED.
+
+Decisions:
+- ASK: percentile semantics (spec silent)? -> bucket upper edge capped at the max sample; overflow reports max (see Test plan).
+- ASK: `last_cmd_age_ms` when never commanded? -> UINT32_MAX.
+Review (`/review-code`: Standards, Spec on sonnet; Adversary inputs on opus, timing on sonnet; Impact checked inline: new modules, nothing reads them, Makefile `CORE_SRC` only):
+- Fixed (Spec + timing adversary): percentile scans moved out of the lock; `controller_telem` copies the histogram under the lock (`_Thread_local`) and computes after unlocking.
+- Noted (inputs adversary, reproduced): `hist[]`/`misses` are uint32 and wrap after 2^32 ticks (≈ 497 days at 100 Hz); bench runs are 60 s.
+- Dismissed: p = NaN (callers pass 0.50/0.99 only); duplicated lock/unlock in command wrappers and command-age check (nits); include order.
+- Not verified here: PRIO_INHERIT behaviour on QNX (protocol set, error returned).
+verify on QNX: `pthread_mutexattr_setprotocol(PTHREAD_PRIO_INHERIT)` in `controller_init`.
+Applied: test-plan, review-code; skip: test-tdd skill not loaded, tests written first and seen red.

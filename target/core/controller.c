@@ -72,18 +72,16 @@ int controller_reset(controller_t *c, int32_t served_prio)
 
 void controller_telem(controller_t *c, uint64_t now_ms, ag_telem_t *t)
 {
+    static _Thread_local latency_t lat;   /* copied under the lock, scanned after it */
     memset(t, 0, sizeof *t);
     pthread_mutex_lock(&c->mu);
+    lat = c->lat;
     const vehicle_t *v = &c->veh;
     t->v_mps = v->v;
     t->steer_deg = v->steer;
     t->target_v = v->target_v;
     t->obstacle_m = v->obstacle_m;
     t->state = vehicle_state(v, now_ms);
-    t->lat_p50_us = latency_percentile(&c->lat, 0.50);
-    t->lat_p99_us = latency_percentile(&c->lat, 0.99);
-    t->lat_max_us = c->lat.max_us;
-    t->deadline_misses = c->lat.misses;
     t->ticks = c->ticks;
     t->clamp_count = v->clamp_count;
     if (!v->has_cmd)
@@ -96,4 +94,8 @@ void controller_telem(controller_t *c, uint64_t now_ms, ag_telem_t *t)
     t->served_prio = c->served_prio;
     t->control_prio = c->control_prio;
     pthread_mutex_unlock(&c->mu);
+    t->lat_p50_us = latency_percentile(&lat, 0.50);
+    t->lat_p99_us = latency_percentile(&lat, 0.99);
+    t->lat_max_us = lat.max_us;
+    t->deadline_misses = lat.misses;
 }
