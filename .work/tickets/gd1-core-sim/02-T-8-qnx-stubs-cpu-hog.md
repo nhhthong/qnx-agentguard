@@ -4,12 +4,12 @@
 **Parent:** gd1-core-sim
 **Requirements:** R1.2, R8.2, R8.4, R10.4
 **Blocked by:** None (can start immediately)
-**Status:** in-review
+**Status:** done
 **Tracker:** #12
 **New infrastructure:** QNX stub headers in `target/tests/qnx_stubs/`, Makefile `qnx-check` and `qnx ARCH=` targets
 **Files:** target/tests/qnx_stubs/, target/qnx/cpu_hog.c, Makefile, .github/workflows/ci.yml
 **Proof:** `make qnx-check` exits 0 on cpu_hog.c and runs in CI; a deliberately misspelled QNX call in a scratch copy fails it; `make -n qnx ARCH=x86_64` prints the qcc commands
-**Step:** deliver
+**Step:** close
 **Base:** d914930
 **Baseline:** green (`make test`: 48 checks, 0 failures)
 
