@@ -4,12 +4,12 @@
 **Parent:** gd1-core-sim
 **Requirements:** R1.1, R1.3, R2.3, R3.5, R3.6, R8.2, R10.4
 **Blocked by:** T-2, T-5, T-8
-**Status:** in-review
+**Status:** done
 **Tracker:** #5
 **New infrastructure:** none
 **Files:** target/qnx/safety_ctrl.c, target/core/devctl_check.h, target/core/devctl_check.c, target/tests/test_core.c, target/tests/qnx_stubs/, Makefile
 **Proof:** `make test` runs the portable devctl validation tests (EBADMSG, EPERM, EINVAL, EBUSY, ENOTTY); `make qnx-check` exits 0 with safety_ctrl.c; every QNX call not compiled by qcc carries `/* verify on QNX */`
-**Step:** review
+**Step:** close
 **Base:** 0a25afc
 **Baseline:** `make test` green (260 checks, 0 failures; 15 passed); `make qnx-check` ok (cpu_hog.c only)
 

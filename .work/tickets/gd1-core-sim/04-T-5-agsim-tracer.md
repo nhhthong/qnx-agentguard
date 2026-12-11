@@ -4,12 +4,12 @@
 **Parent:** gd1-core-sim
 **Requirements:** R2.4, R4.3, R7.1, R8.1, R8.2, R8.3, R8.4, R10.1, R10.2
 **Blocked by:** T-2
-**Status:** in-review
+**Status:** done
 **Tracker:** #7
 **New infrastructure:** cJSON 1.7.18 in `target/third_party/` (D-4), pytest end-to-end suite (`make test-py`), `host/requirements.txt`
 **Files:** target/third_party/cJSON.c, target/third_party/cJSON.h, target/core/proto_line.h, target/core/proto_line.c, target/core/agentd_core.h, target/core/agentd_core.c, target/core/server.h, target/core/server.c, target/sim/agsim.c, host/tests/conftest.py, host/tests/test_sim.py, host/requirements.txt, Makefile, .github/workflows/ci.yml
 **Proof:** `make test` (C unit + pytest) passes: agsim on a random port answers PING with `"platform":"sim"`, TELEM with every field and `"obstacle_m":null`, an unknown request with `ok:false`, a 3000-byte line with an error then close
-**Step:** deliver
+**Step:** close
 **Base:** 5ee3534
 **Baseline:** green (`make test`: 79 checks, 0 failures)
 
