@@ -16,6 +16,7 @@
 
 #include <pthread.h>
 #include <string.h>
+#include <time.h>
 
 static int failures, checks;
 
@@ -508,6 +509,104 @@ static void test_agentd_handle(void)
     cJSON_Delete(o); free(out);
 }
 
+/* ---- keepalive (T-10) ---- */
+static struct { pthread_mutex_t mu; int drives; float speed, steer; } ka_fk = { .mu = PTHREAD_MUTEX_INITIALIZER };
+
+static int ka_drive(void *ctx, float v, float st, ag_drive_t *o)
+{
+    (void)ctx;
+    pthread_mutex_lock(&ka_fk.mu);
+    ka_fk.drives++; ka_fk.speed = v; ka_fk.steer = st;
+    pthread_mutex_unlock(&ka_fk.mu);
+    memset(o, 0, sizeof *o);
+    o->applied_speed_mps = v > 15 ? 15 : v; o->applied_steer_deg = st;
+    return 0;
+}
+
+static int ka_count(void)
+{
+    pthread_mutex_lock(&ka_fk.mu);
+    int n = ka_fk.drives;
+    pthread_mutex_unlock(&ka_fk.mu);
+    return n;
+}
+
+static void ka_sleep_ms(long ms)
+{
+    struct timespec ts = { 0, ms * 1000000L };
+    nanosleep(&ts, NULL);
+}
+
+static int ka_keepalive_field(agentd_t *a)
+{
+    cJSON *o = ask(a, "TELEM");
+    int on = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "keepalive"));
+    cJSON_Delete(o);
+    return on;
+}
+
+static void test_keepalive(void)
+{
+    static const ag_backend_t be = { .telem = fake_telem, .drive = ka_drive, .estop = fake_estop,
+                                     .scenario = fake_scenario, .reset = fake_reset };
+    agentd_t a = { .be = &be, .platform = "sim" };
+    memset(&fk, 0, sizeof fk);
+    CHECK(agentd_keepalive_start(&a, 20) == 0);
+    CHECK(!agentd_keepalive_active(&a) && !ka_keepalive_field(&a));
+    ka_sleep_ms(100);
+    CHECK(ka_count() == 0);                       /* nothing resent before a DRIVE */
+
+    cJSON *o = ask(&a, "DRIVE 99 -4");            /* applied value (clamped to 15) is what gets resent */
+    cJSON_Delete(o);
+    int n0 = ka_count();
+    CHECK(n0 == 1 && agentd_keepalive_active(&a) && ka_keepalive_field(&a));
+    ka_sleep_ms(250);
+    CHECK(ka_count() >= n0 + 4);                  /* ~12 periods elapsed; allow a loaded runner */
+    CHECK(ka_fk.speed == 15.0f && ka_fk.steer == -4.0f);
+
+    o = ask(&a, "DRIVE 3");                       /* a new DRIVE replaces the stored command */
+    cJSON_Delete(o);
+    ka_sleep_ms(100);
+    CHECK(ka_fk.speed == 3.0f && ka_fk.steer == 0.0f);
+
+    o = ask(&a, "ESTOP");
+    cJSON_Delete(o);
+    CHECK(!agentd_keepalive_active(&a) && !ka_keepalive_field(&a));
+    int n1 = ka_count();
+    ka_sleep_ms(150);
+    CHECK(ka_count() == n1);                      /* no resend after ESTOP */
+
+    o = ask(&a, "DRIVE 4");                       /* a fresh DRIVE re-arms */
+    cJSON_Delete(o);
+    ka_sleep_ms(150);
+    CHECK(ka_count() > n1 + 2 && agentd_keepalive_active(&a));
+
+    fk.reset_rc = EBUSY;                          /* a refused RESET keeps keepalive on */
+    o = ask(&a, "RESET");
+    cJSON_Delete(o);
+    CHECK(agentd_keepalive_active(&a));
+    fk.reset_rc = 0;
+    o = ask(&a, "RESET");                         /* a successful RESET stops it */
+    cJSON_Delete(o);
+    CHECK(!agentd_keepalive_active(&a));
+    int n2 = ka_count();
+    ka_sleep_ms(150);
+    CHECK(ka_count() == n2);
+
+    o = ask(&a, "SCENARIO obstacle 40");          /* SCENARIO does not touch keepalive */
+    cJSON_Delete(o);
+    o = ask(&a, "DRIVE 2");
+    cJSON_Delete(o);
+    o = ask(&a, "SCENARIO clear");
+    cJSON_Delete(o);
+    CHECK(agentd_keepalive_active(&a));
+    agentd_keepalive_stop(&a);
+    CHECK(a.ka == NULL);
+    int n3 = ka_count();
+    ka_sleep_ms(100);
+    CHECK(ka_count() == n3);                      /* thread gone */
+}
+
 int main(void)
 {
     RUN(test_drive_clamps);
@@ -534,6 +633,7 @@ int main(void)
     RUN(test_proto_telem_json);
     RUN(test_agentd_handle);
     RUN(test_agentd_commands);
+    RUN(test_keepalive);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

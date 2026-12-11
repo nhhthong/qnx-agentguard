@@ -106,7 +106,7 @@ def settle(c, pred, timeout=8.0):
 
 
 def drive_until(c, speed, pred, timeout=8.0):
-    """Resend DRIVE (no keepalive until T-10, the watchdog stops the car after 500 ms) until pred holds."""
+    """Resend DRIVE until pred holds (keepalive would also hold the speed; this keeps the tests independent of it)."""
     end = time.time() + timeout
     while time.time() < end:
         c.ask(f"DRIVE {speed}")
@@ -186,3 +186,19 @@ def test_chat_unavailable(agsim):
     r = c.ask("CHAT drive at 8 m/s")
     c.close()
     assert r["ok"] is False and "agent unavailable" in r["error"]
+
+
+def test_keepalive_holds_speed(agsim):
+    c = Conn(agsim)
+    assert c.ask("TELEM")["keepalive"] is False
+    assert c.ask("DRIVE 5")["ok"]
+    t = settle(c, lambda t: t["v"] >= 4.9)
+    assert t["keepalive"] is True
+    time.sleep(2.0)                       # longer than the 500 ms watchdog: only keepalive holds the speed
+    t = c.ask("TELEM")
+    assert t["state"] == "NORMAL" and 4.9 <= t["v"] <= 5.1 and t["keepalive"] is True
+    assert c.ask("ESTOP")["ok"]
+    assert c.ask("TELEM")["keepalive"] is False
+    stop_and_reset(c)
+    assert c.ask("TELEM")["keepalive"] is False
+    c.close()
