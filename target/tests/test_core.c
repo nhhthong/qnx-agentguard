@@ -10,6 +10,7 @@
 #include "controller.h"
 #include "proto_line.h"
 #include "agentd_core.h"
+#include "events.h"
 #include "cJSON.h"
 
 #include <stdlib.h>
@@ -509,6 +510,129 @@ static void test_agentd_handle(void)
     cJSON_Delete(o); free(out);
 }
 
+/* ---- T-4: event ring and EVENTS ---- */
+static void test_events_ring(void)
+{
+    static events_t ev;
+    ag_event_t out[AG_EVENTS_CAP];
+    events_init(&ev);
+    CHECK(events_newest(&ev, 5, out) == 0);
+    for (int i = 0; i < 3; i++) {
+        char d[16];
+        snprintf(d, sizeof d, "d%d", i);
+        events_add(&ev, 100 + (uint64_t)i, "k", d);
+    }
+    CHECK(events_newest(&ev, 2, out) == 2 && strcmp(out[0].detail, "d1") == 0
+          && strcmp(out[1].detail, "d2") == 0 && out[1].ms == 102);
+    CHECK(events_newest(&ev, 50, out) == 3 && strcmp(out[0].detail, "d0") == 0);   /* n > count */
+    for (int i = 3; i < AG_EVENTS_CAP + 10; i++) {                                 /* overflow */
+        char d[16];
+        snprintf(d, sizeof d, "d%d", i);
+        events_add(&ev, 100 + (uint64_t)i, "k", d);
+    }
+    CHECK(events_newest(&ev, AG_EVENTS_CAP, out) == AG_EVENTS_CAP);
+    CHECK(strcmp(out[0].detail, "d10") == 0);                                      /* 10 oldest dropped */
+    CHECK(strcmp(out[AG_EVENTS_CAP - 1].detail, "d137") == 0);
+    CHECK(events_newest(&ev, 1, out) == 1 && strcmp(out[0].detail, "d137") == 0);
+    events_add(&ev, 1, "a_kind_that_is_far_too_long", NULL);                       /* truncates */
+    CHECK(events_newest(&ev, 1, out) == 1 && strlen(out[0].kind) == sizeof out[0].kind - 1
+          && out[0].detail[0] == '\0');
+}
+
+static void *events_writer(void *arg)
+{
+    for (int i = 0; i < 500; i++)
+        events_add(arg, (uint64_t)i, "t", "x");
+    return NULL;
+}
+
+static void test_events_threads(void)
+{
+    static events_t ev;
+    ag_event_t out[10];
+    pthread_t th[4];
+    events_init(&ev);
+    for (int i = 0; i < 4; i++) pthread_create(&th[i], NULL, events_writer, &ev);
+    for (int i = 0; i < 20; i++) events_newest(&ev, 10, out);
+    for (int i = 0; i < 4; i++) pthread_join(th[i], NULL);
+    CHECK(events_newest(&ev, 10, out) == 10 && strcmp(out[9].kind, "t") == 0);
+}
+
+static void test_proto_events(void)
+{
+    request_t r;
+    char err[64];
+    CHECK(proto_parse("EVENTS", &r, err, sizeof err) == 0 && r.kind == REQ_EVENTS && r.count == 20);
+    CHECK(proto_parse("EVENTS 1", &r, err, sizeof err) == 0 && r.count == 1);
+    CHECK(proto_parse("EVENTS 100", &r, err, sizeof err) == 0 && r.count == 100);
+    CHECK(proto_parse("EVENTS +5", &r, err, sizeof err) == -1 && strstr(err, "number") != NULL);
+    CHECK(proto_parse("EVENTS -1", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("EVENTS \t5", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("EVENTS 0", &r, err, sizeof err) == -1 && strstr(err, "range") != NULL);
+    CHECK(proto_parse("EVENTS 101", &r, err, sizeof err) == -1 && strstr(err, "range") != NULL);
+    CHECK(proto_parse("EVENTS -1", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("EVENTS abc", &r, err, sizeof err) == -1 && strstr(err, "number") != NULL);
+    CHECK(proto_parse("EVENTS 5x", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("EVENTS 2.5", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("EVENTS 1 2", &r, err, sizeof err) == -1 && strstr(err, "many") != NULL);
+}
+
+static void test_agentd_events(void)
+{
+    static events_t ev;
+    static const ag_backend_t be = { .telem = fake_telem, .estop = fake_estop, .reset = fake_reset };
+    agentd_t a = { .be = &be, .platform = "sim", .events = &ev };
+    events_init(&ev);
+    cJSON *o = ask(&a, "EVENTS");
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(o, "events")) == 0);
+    cJSON_Delete(o);
+    events_add(&ev, 5, "start", "unit");
+    cJSON_Delete(ask(&a, "ESTOP test_reason"));
+    o = ask(&a, "EVENTS 5");
+    cJSON *arr = cJSON_GetObjectItemCaseSensitive(o, "events");
+    CHECK(cJSON_GetArraySize(arr) == 2);
+    cJSON *e0 = cJSON_GetArrayItem(arr, 0), *e1 = cJSON_GetArrayItem(arr, 1);
+    CHECK(e0 && strcmp(cJSON_GetObjectItemCaseSensitive(e0, "kind")->valuestring, "start") == 0
+          && cJSON_GetObjectItemCaseSensitive(e0, "ms")->valuedouble == 5);
+    CHECK(e1 && strcmp(cJSON_GetObjectItemCaseSensitive(e1, "kind")->valuestring, "estop") == 0
+          && strcmp(cJSON_GetObjectItemCaseSensitive(e1, "detail")->valuestring, "test_reason") == 0
+          && cJSON_IsNumber(cJSON_GetObjectItemCaseSensitive(e1, "ms")));
+    cJSON_Delete(o);
+    o = ask(&a, "EVENTS 1");
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(o, "events")) == 1);
+    cJSON_Delete(o);
+    for (const char *bad[] = { "EVENTS 0", "EVENTS 101", "EVENTS x", "EVENTS 1 2", NULL }, **b = bad; *b; b++) {
+        o = ask(&a, *b);
+        CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")) && cJSON_IsString(cJSON_GetObjectItemCaseSensitive(o, "error")));
+        cJSON_Delete(o);
+    }
+}
+
+static int fake_estop_fail(void *ctx, const char *reason) { (void)ctx; (void)reason; return EIO; }
+
+static void test_agentd_events_edge(void)
+{
+    static events_t ev;
+    static const ag_backend_t be = { .estop = fake_estop_fail };
+    agentd_t a = { .be = &be, .platform = "sim", .events = &ev };
+    events_init(&ev);
+    cJSON *o = ask(&a, "ESTOP x");
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    cJSON_Delete(o);
+    ag_event_t out[1];
+    CHECK(events_newest(&ev, 1, out) == 0);          /* refused ESTOP is not an event */
+
+    agentd_t z = { .be = &be, .platform = "sim" };   /* NULL events: empty list, no crash */
+    o = ask(&z, "EVENTS 3");
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok"))
+          && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(o, "events")) == 0);
+    cJSON_Delete(o);
+    static const ag_backend_t ok_be = { .estop = fake_estop };
+    z.be = &ok_be;
+    cJSON_Delete(ask(&z, "ESTOP fine"));              /* NULL events: ESTOP still works */
+}
+
 /* ---- keepalive (T-10) ---- */
 static struct { pthread_mutex_t mu; int drives; float speed, steer; } ka_fk = { .mu = PTHREAD_MUTEX_INITIALIZER };
 
@@ -643,6 +767,11 @@ int main(void)
     RUN(test_proto_telem_json);
     RUN(test_agentd_handle);
     RUN(test_agentd_commands);
+    RUN(test_events_ring);
+    RUN(test_events_threads);
+    RUN(test_proto_events);
+    RUN(test_agentd_events);
+    RUN(test_agentd_events_edge);
     RUN(test_keepalive);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

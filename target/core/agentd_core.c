@@ -35,6 +35,29 @@ static char *chat_reply(void)
     return r;
 }
 
+static uint64_t mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+}
+
+static void add_events_json(const agentd_t *a, int n, cJSON *o)
+{
+    cJSON *arr = cJSON_AddArrayToObject(o, "events");
+    if (!a->events)
+        return;
+    ag_event_t buf[100];
+    size_t got = events_newest(a->events, (size_t)n, buf);
+    for (size_t i = 0; i < got; i++) {
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddNumberToObject(e, "ms", (double)buf[i].ms);
+        cJSON_AddStringToObject(e, "kind", buf[i].kind);
+        cJSON_AddStringToObject(e, "detail", buf[i].detail);
+        cJSON_AddItemToArray(arr, e);
+    }
+}
+
 /* ---- keepalive ---- */
 
 struct agentd_keepalive {
@@ -180,8 +203,13 @@ char *agentd_handle(agentd_t *a, const char *line)
             cJSON_Delete(o);
             return error_reply(strerror(rc));
         }
+        if (r.kind == REQ_ESTOP && a->events)
+            events_add(a->events, mono_ms(), "estop", r.reason);
         break;
     }
+    case REQ_EVENTS:
+        add_events_json(a, r.count, o);
+        break;
     case REQ_CHAT:   /* handled above */
         break;
     }

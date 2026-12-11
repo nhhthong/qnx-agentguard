@@ -124,8 +124,11 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    static events_t events;
+    events_init(&events);
+    events_add(&events, now_ms(), "start", "agsim");
     agentd_t a = { .be = &sim_backend, .be_ctx = &ctl, .platform = "sim",
-                   .model = mock ? "mock" : NULL, .agent_ready = 0 };
+                   .model = mock ? "mock" : NULL, .agent_ready = 0, .events = &events };
     if ((rc = agentd_keepalive_start(&a, 200)) != 0) {   /* spec: resend every 200 ms */
         fprintf(stderr, "agsim: keepalive thread: %s\n", strerror(rc));
         return 1;
