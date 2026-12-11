@@ -409,7 +409,7 @@ static int fake_telem(void *ctx, ag_telem_t *t)
     return 0;
 }
 
-static struct { float speed, steer; char reason[32]; int kind; float dist; int reset_rc; int calls; } fk;
+static struct { float speed, steer; char reason[32]; int kind; float dist; int reset_rc; int estop_rc; int calls; } fk;
 
 static int fake_drive(void *ctx, float v, float st, ag_drive_t *o)
 {
@@ -424,7 +424,7 @@ static int fake_estop(void *ctx, const char *reason)
 {
     (void)ctx;
     snprintf(fk.reason, sizeof fk.reason, "%s", reason); fk.calls++;
-    return 0;
+    return fk.estop_rc;
 }
 static int fake_scenario(void *ctx, int kind, float d) { (void)ctx; fk.kind = kind; fk.dist = d; fk.calls++; return 0; }
 static int fake_reset(void *ctx) { (void)ctx; fk.calls++; return fk.reset_rc; }
@@ -580,6 +580,16 @@ static void test_keepalive(void)
     cJSON_Delete(o);
     ka_sleep_ms(150);
     CHECK(ka_count() > n1 + 2 && agentd_keepalive_active(&a));
+
+    fk.estop_rc = EIO;                            /* a failed ESTOP still stops the resend */
+    o = ask(&a, "ESTOP");
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    cJSON_Delete(o);
+    CHECK(!agentd_keepalive_active(&a));
+    fk.estop_rc = 0;
+    o = ask(&a, "DRIVE 4");
+    cJSON_Delete(o);
+    CHECK(agentd_keepalive_active(&a));
 
     fk.reset_rc = EBUSY;                          /* a refused RESET keeps keepalive on */
     o = ask(&a, "RESET");

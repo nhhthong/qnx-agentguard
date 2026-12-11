@@ -71,7 +71,11 @@ int agentd_keepalive_start(agentd_t *a, unsigned period_ms)
     if (!k)
         return ENOMEM;
     k->period_ms = period_ms ? period_ms : 200;
-    pthread_mutex_init(&k->mu, NULL);
+    pthread_mutexattr_t ma;   /* priority inheritance, as the controller mutex: ESTOP must not wait on a low-priority resend */
+    pthread_mutexattr_init(&ma);
+    pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT);   /* verify on QNX */
+    pthread_mutex_init(&k->mu, &ma);
+    pthread_mutexattr_destroy(&ma);
     a->ka = k;
     int rc = pthread_create(&k->th, NULL, keepalive_loop, a);
     if (rc != 0) {
@@ -168,7 +172,8 @@ char *agentd_handle(agentd_t *a, const char *line)
         int rc = r.kind == REQ_ESTOP     ? a->be->estop(a->be_ctx, r.reason)
                : r.kind == REQ_SCENARIO  ? a->be->scenario(a->be_ctx, r.scenario, r.dist_m)
                                          : a->be->reset(a->be_ctx);
-        if (rc == 0 && a->ka && r.kind != REQ_SCENARIO)   /* ESTOP and RESET turn keepalive off */
+        /* any ESTOP attempt turns keepalive off (a failed ESTOP must not keep driving); RESET only when accepted */
+        if (a->ka && (r.kind == REQ_ESTOP || (r.kind == REQ_RESET && rc == 0)))
             a->ka->active = 0;
         ka_unlock(a);
         if (rc != 0) {
