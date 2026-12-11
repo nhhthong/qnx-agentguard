@@ -1,0 +1,2 @@
+ctrl:x:1000:1100:AgentGuard safety_ctrl:/data/agentguard:/bin/false
+agent:x:1001:1100:AgentGuard agentd:/data/agentguard:/bin/false

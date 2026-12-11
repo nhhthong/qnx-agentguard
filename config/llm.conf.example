@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+# llm.conf example (docs/SPEC.md, "Cấu hình LLM"). deploy.sh copies it to /data/agentguard/llm.conf
+# when no llm.conf exists. Format: key = value; # starts a comment; a bad line disables the agent.
+# The API key never goes in this file: put-key.sh stores it in api_key_file (mode 0400, 1001:1100).
+
+# OpenAI-compatible endpoint; may carry a path, e.g. http://10.0.2.2:11434/v1 with tls = off
+base_url = https://api.deepseek.com
+model = deepseek-chat
+# empty: no key is sent
+api_key_file = /data/agentguard/llm.key
+# off only for a plain-http endpoint on a private network
+tls = on
+# empty: OpenSSL's default CA paths
+ca_file = /data/agentguard/ca-bundle.crt
+# seconds for one whole request
+timeout_s = 20
+temperature = 0.2
+# tool call budget for one CHAT
+max_tool_calls = 6
+manifest_file = /data/agentguard/manifest.json
