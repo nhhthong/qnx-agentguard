@@ -20,9 +20,17 @@ typedef struct {
     const char         *platform;    /* "qnx" or "sim" */
     const char         *model;       /* NULL when no agent is configured */
     int                 agent_ready;
+    struct agentd_keepalive *ka;  /* NULL until agentd_keepalive_start */
 } agentd_t;
 
 /* One request line in, one malloc'd JSON reply out (no trailing newline). Never NULL. */
 char *agentd_handle(agentd_t *a, const char *line);
+
+/* Keepalive: after a successful DRIVE the applied speed/steer are stored and a thread resends them
+ * through the backend every period_ms (spec: 200 ms). A successful ESTOP or RESET stops the resend;
+ * the next successful DRIVE re-arms it. Returns 0 or an errno value. */
+int  agentd_keepalive_start(agentd_t *a, unsigned period_ms);
+void agentd_keepalive_stop(agentd_t *a);       /* joins the thread; for tests and shutdown */
+int  agentd_keepalive_active(agentd_t *a);
 
 #endif
