@@ -58,6 +58,85 @@ static void add_events_json(const agentd_t *a, int n, cJSON *o)
     }
 }
 
+/* ---- keepalive ---- */
+
+struct agentd_keepalive {
+    pthread_mutex_t mu;    /* also serializes backend drive/estop/reset against the resend */
+    pthread_t       th;
+    unsigned        period_ms;
+    int             active, quit;
+    float           speed, steer;
+};
+
+static void *keepalive_loop(void *arg)
+{
+    agentd_t *a = arg;
+    struct agentd_keepalive *k = a->ka;
+    struct timespec ts = { .tv_sec = k->period_ms / 1000, .tv_nsec = (long)(k->period_ms % 1000) * 1000000L };
+    for (;;) {
+        nanosleep(&ts, NULL);
+        pthread_mutex_lock(&k->mu);
+        if (k->quit) {
+            pthread_mutex_unlock(&k->mu);
+            return NULL;
+        }
+        if (k->active) {
+            ag_drive_t d;
+            a->be->drive(a->be_ctx, k->speed, k->steer, &d);   /* a failed resend is retried next period */
+        }
+        pthread_mutex_unlock(&k->mu);
+    }
+}
+
+int agentd_keepalive_start(agentd_t *a, unsigned period_ms)
+{
+    struct agentd_keepalive *k = calloc(1, sizeof *k);
+    if (!k)
+        return ENOMEM;
+    k->period_ms = period_ms ? period_ms : 200;
+    pthread_mutexattr_t ma;   /* priority inheritance, as the controller mutex: ESTOP must not wait on a low-priority resend */
+    pthread_mutexattr_init(&ma);
+    pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT);   /* verify on QNX */
+    pthread_mutex_init(&k->mu, &ma);
+    pthread_mutexattr_destroy(&ma);
+    a->ka = k;
+    int rc = pthread_create(&k->th, NULL, keepalive_loop, a);
+    if (rc != 0) {
+        a->ka = NULL;
+        pthread_mutex_destroy(&k->mu);
+        free(k);
+    }
+    return rc;
+}
+
+void agentd_keepalive_stop(agentd_t *a)
+{
+    struct agentd_keepalive *k = a->ka;
+    if (!k)
+        return;
+    pthread_mutex_lock(&k->mu);
+    k->quit = 1;
+    pthread_mutex_unlock(&k->mu);
+    pthread_join(k->th, NULL);
+    a->ka = NULL;
+    pthread_mutex_destroy(&k->mu);
+    free(k);
+}
+
+int agentd_keepalive_active(agentd_t *a)
+{
+    struct agentd_keepalive *k = a->ka;
+    if (!k)
+        return 0;
+    pthread_mutex_lock(&k->mu);
+    int on = k->active;
+    pthread_mutex_unlock(&k->mu);
+    return on;
+}
+
+static void ka_lock(agentd_t *a)   { if (a->ka) pthread_mutex_lock(&a->ka->mu); }
+static void ka_unlock(agentd_t *a) { if (a->ka) pthread_mutex_unlock(&a->ka->mu); }
+
 char *agentd_handle(agentd_t *a, const char *line)
 {
     request_t r;
@@ -86,12 +165,19 @@ char *agentd_handle(agentd_t *a, const char *line)
             cJSON_Delete(o);
             return error_reply(strerror(rc));
         }
-        proto_telem_json(&t, 0, o);
+        proto_telem_json(&t, agentd_keepalive_active(a), o);
         break;
     }
     case REQ_DRIVE: {
         ag_drive_t d;
+        ka_lock(a);
         int rc = a->be->drive(a->be_ctx, r.speed, r.steer, &d);
+        if (rc == 0 && a->ka) {   /* store the applied command; a DRIVE from any source replaces it */
+            a->ka->speed = d.applied_speed_mps;
+            a->ka->steer = d.applied_steer_deg;
+            a->ka->active = 1;
+        }
+        ka_unlock(a);
         if (rc != 0) {
             cJSON_Delete(o);
             return error_reply(strerror(rc));
@@ -105,9 +191,14 @@ char *agentd_handle(agentd_t *a, const char *line)
     case REQ_ESTOP:
     case REQ_SCENARIO:
     case REQ_RESET: {
+        ka_lock(a);
         int rc = r.kind == REQ_ESTOP     ? a->be->estop(a->be_ctx, r.reason)
                : r.kind == REQ_SCENARIO  ? a->be->scenario(a->be_ctx, r.scenario, r.dist_m)
                                          : a->be->reset(a->be_ctx);
+        /* any ESTOP attempt turns keepalive off (a failed ESTOP must not keep driving); RESET only when accepted */
+        if (a->ka && (r.kind == REQ_ESTOP || (r.kind == REQ_RESET && rc == 0)))
+            a->ka->active = 0;
+        ka_unlock(a);
         if (rc != 0) {
             cJSON_Delete(o);
             return error_reply(strerror(rc));

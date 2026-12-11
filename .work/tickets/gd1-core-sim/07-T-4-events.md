@@ -42,11 +42,18 @@ Goal: operator can read the newest security and control events over TCP.
 What changed: `target/core/events.{h,c}` (mutex ring, 128 entries); `EVENTS [n]` in `proto_line`; `agentd_t.events` and `events[]` rendering in `agentd_core`; `agsim` records `start` ("agsim") before serving; `estop` recorded only when the backend accepted ESTOP; Makefile CORE_SRC.
 
 Proof:
-- `make test`: 224 checks, 0 failures; pytest 14 passed
+- `make test` after merging main (T-10): 260 checks, 0 failures; pytest 15 passed
 - `make qnx-check` ok; `scripts/check-secrets.sh` clean
-- TSan build of test_core (incl. `test_events_threads`): no warnings, 224 checks
+- TSan build of test_core (incl. `test_events_threads`): no warnings (before the merge)
 
-Verdict: pass.
+Verdict: VERIFIED.
+
+Review (review-code, tier full): Standards, Spec, Adversary (normal, TSan and ASan/UBSan builds, 15 connections x 400 ESTOP against 400 EVENTS 100 snapshots: no duplicate, torn or backwards entry).
+- Fixed: `EVENTS +5`, `EVENTS 0005` and `EVENTS \t5` were accepted by `strtol`; the count is now digits only.
+- Fixed: `test_events_start_and_estop` assumed `start` sits at a fixed position in a module-scoped agsim; it now checks the newest entry and looks for `start` in `EVENTS 100`.
+- Kept: `EVENTS 100` can be about 7 KB; the 2048-byte limit is for requests only, so `host/target_link.py` must read lines without a cap.
+- Kept: the timestamp is read before the ring lock, so two concurrent ESTOPs could in theory land out of order by a millisecond (not reproduced in 400 snapshots).
+- Kept: `ag_event_t buf[100]` is about 8.8 KB on a connection thread stack; check the thread stack size on QNX.
 
 ASK: NULL events pointer on EVENTS: empty list or error? -> `ok:true` with `events:[]` (zero-initialized agentd_t stays valid).
 ASK: where does the core get `ms`? -> `agentd_core` reads CLOCK_MONOTONIC itself (same base as agsim's `now_ms`), no new clock hook in agentd_t.

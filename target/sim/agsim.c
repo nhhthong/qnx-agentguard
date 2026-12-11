@@ -129,6 +129,10 @@ int main(int argc, char **argv)
     events_add(&events, now_ms(), "start", "agsim");
     agentd_t a = { .be = &sim_backend, .be_ctx = &ctl, .platform = "sim",
                    .model = mock ? "mock" : NULL, .agent_ready = 0, .events = &events };
+    if ((rc = agentd_keepalive_start(&a, 200)) != 0) {   /* spec: resend every 200 ms */
+        fprintf(stderr, "agsim: keepalive thread: %s\n", strerror(rc));
+        return 1;
+    }
     fprintf(stderr, "agsim: SIMULATOR (not QNX) listening on %s:%d\n", bind_addr, port);
     server_run(bind_addr, port, handle, &a);
     fprintf(stderr, "agsim: listen on %s:%d: %s\n", bind_addr, port, strerror(errno));
