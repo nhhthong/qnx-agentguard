@@ -80,10 +80,14 @@ int vehicle_reset(vehicle_t *v)
 
 void vehicle_tick(vehicle_t *v, uint64_t now_ms, float dt)
 {
+    if (!(dt > 0.0f) || !isfinite(dt))   /* a bad step (0, negative, NaN, inf) would put NaN into v */
+        return;
     int wd = watchdog(v, now_ms);                                   /* step 1 */
     float desired = (v->estop || wd) ? 0.0f : v->target_v;          /* step 2 */
 
-    if (v->obstacle_m >= 0.0f && v->v > AG_STANDSTILL_MPS) {        /* step 3 */
+    /* Step 3. The spec arms AEB above 0.05 m/s; any motion arms it here (I-1): a car creeping at
+     * 0.04 m/s used to reach the obstacle. Nothing else changes: a car at rest never arms. */
+    if (v->obstacle_m >= 0.0f && v->v > 0.0f) {
         float d = v->obstacle_m;
         float brake_dist = v->v * v->v / (2.0f * AG_DECEL_MPS2) + AG_AEB_MARGIN_M;
         if (d < brake_dist || d / v->v < AG_AEB_TTC_S)

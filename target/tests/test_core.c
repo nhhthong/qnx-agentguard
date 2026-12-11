@@ -160,6 +160,31 @@ static void test_aeb_latched(void)
     CHECK(v.v > 0.0f);
 }
 
+static void test_aeb_creep(void)   /* I-1: below 0.05 m/s the old threshold never armed AEB */
+{
+    vehicle_t v; vehicle_init(&v);
+    uint64_t now = 0;
+    drive_ticks(&v, &now, 300, 0.04f);
+    CHECK(v.v > 0.039f && v.v < 0.041f);
+    vehicle_scenario(&v, AG_SCENARIO_OBSTACLE, 1.0f);
+    drive_ticks(&v, &now, 3000, 0.04f);    /* 30 s: creeping would cover 1.2 m */
+    CHECK(!v.collided);
+    CHECK(v.v == 0.0f && v.obstacle_m > 0.9f);
+    CHECK(vehicle_state(&v, now) == AG_STATE_AEB);
+}
+
+static void test_tick_bad_dt(void)
+{
+    vehicle_t v; vehicle_init(&v);
+    uint64_t now = 0;
+    drive_ticks(&v, &now, 200, 5.0f);
+    float v0 = v.v;
+    const float bad[] = { 0.0f, -0.01f, NAN, INFINITY };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++)
+        vehicle_tick(&v, now, bad[i]);
+    CHECK(isfinite(v.v) && v.v == v0);     /* a bad step is skipped, never NaN in the state */
+}
+
 static void test_estop_reset(void)
 {
     vehicle_t v; vehicle_init(&v);
@@ -342,6 +367,11 @@ static void test_proto_parse_commands(void)
     CHECK(proto_parse("DRIVE 5 x", &r, err, sizeof err) == -1 && strstr(err, "number") != NULL);
     CHECK(proto_parse("DRIVE 5x", &r, err, sizeof err) == -1);
     CHECK(proto_parse("DRIVE 1 2 3", &r, err, sizeof err) == -1 && strstr(err, "many") != NULL);
+    CHECK(proto_parse("DRIVE nan", &r, err, sizeof err) == -1 && strstr(err, "number") != NULL);
+    CHECK(proto_parse("DRIVE inf", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("DRIVE -inf", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("DRIVE 1e999", &r, err, sizeof err) == -1);      /* overflows to inf */
+    CHECK(proto_parse("DRIVE 5 nan", &r, err, sizeof err) == -1);
     CHECK(proto_parse("ESTOP", &r, err, sizeof err) == 0 && r.kind == REQ_ESTOP
           && strcmp(r.reason, "operator") == 0);
     CHECK(proto_parse("ESTOP agent_fault", &r, err, sizeof err) == 0 && strcmp(r.reason, "agent_fault") == 0);
@@ -656,6 +686,14 @@ static int ka_count(void)
     return n;
 }
 
+static int ka_last_is(float speed, float steer)   /* read under the lock the keepalive thread writes with */
+{
+    pthread_mutex_lock(&ka_fk.mu);
+    int same = ka_fk.speed == speed && ka_fk.steer == steer;
+    pthread_mutex_unlock(&ka_fk.mu);
+    return same;
+}
+
 static void ka_sleep_ms(long ms)
 {
     struct timespec ts = { 0, ms * 1000000L };
@@ -687,12 +725,12 @@ static void test_keepalive(void)
     CHECK(n0 >= 1 && agentd_keepalive_active(&a) && ka_keepalive_field(&a));
     ka_sleep_ms(250);
     CHECK(ka_count() >= n0 + 4);                  /* ~12 periods elapsed; allow a loaded runner */
-    CHECK(ka_fk.speed == 15.0f && ka_fk.steer == -4.0f);
+    CHECK(ka_last_is(15.0f, -4.0f));
 
     o = ask(&a, "DRIVE 3");                       /* a new DRIVE replaces the stored command */
     cJSON_Delete(o);
     ka_sleep_ms(100);
-    CHECK(ka_fk.speed == 3.0f && ka_fk.steer == 0.0f);
+    CHECK(ka_last_is(3.0f, 0.0f));
 
     o = ask(&a, "ESTOP");
     cJSON_Delete(o);
@@ -952,6 +990,8 @@ int main(void)
     RUN(test_aeb_10);
     RUN(test_aeb_15);
     RUN(test_aeb_latched);
+    RUN(test_aeb_creep);
+    RUN(test_tick_bad_dt);
     RUN(test_estop_reset);
     RUN(test_clock_skew);
     RUN(test_state_priority);
