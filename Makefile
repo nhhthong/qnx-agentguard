@@ -7,7 +7,8 @@ SAN      = -fsanitize=address,undefined -fno-omit-frame-pointer
 
 CORE_SRC = target/core/vehicle.c target/core/latency.c target/core/controller.c \
            target/core/proto_line.c target/core/agentd_core.c target/core/server.c \
-           target/core/events.c target/core/devctl_check.c target/third_party/cJSON.c
+           target/core/events.c target/core/devctl_check.c target/core/mock_llm.c \
+           target/third_party/cJSON.c
 TEST_SRC = target/tests/test_core.c
 SIM_SRC  = target/sim/agsim.c
 HDRS     = $(wildcard include/*.h target/core/*.h target/third_party/*.h)

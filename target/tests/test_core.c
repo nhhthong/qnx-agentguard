@@ -13,6 +13,7 @@
 #include "events.h"
 #include "cJSON.h"
 #include "devctl_check.h"
+#include "mock_llm.h"
 
 #include <stdlib.h>
 
@@ -1059,6 +1060,119 @@ static void test_keepalive_disarm(void)
     agentd_keepalive_stop(&a);
 }
 
+/* --- mock LLM (T-14) --- */
+/* Runs mock_llm on one user message; returns the parsed response (caller deletes) or NULL. */
+static cJSON *mock_ask(const char *role, const char *content)
+{
+    char req[512], err[64] = "", *resp = NULL;
+    int code = 0;
+    snprintf(req, sizeof req,
+             "{\"model\":\"x\",\"messages\":[{\"role\":\"system\",\"content\":\"s\"},"
+             "{\"role\":\"%s\",\"content\":\"%s\"}]}", role, content);
+    int rc = mock_llm(NULL, req, &resp, &code, err, sizeof err);
+    CHECK(rc == 0);
+    CHECK(code == 200);
+    if (rc != 0 || !resp) return NULL;
+    cJSON *j = cJSON_Parse(resp);
+    free(resp);
+    return j;
+}
+
+static const cJSON *mock_msg(const cJSON *j)
+{
+    const cJSON *c = cJSON_GetObjectItem(j, "choices");
+    return cJSON_GetObjectItem(cJSON_GetArrayItem(c, 0), "message");
+}
+
+/* Expects a tool call `name`; returns its arguments string (valid until j is deleted). */
+static const char *mock_expect_tool(cJSON *j, const char *name)
+{
+    CHECK(j != NULL);
+    if (!j) return "";
+    const cJSON *m = mock_msg(j);
+    const cJSON *tc = cJSON_GetArrayItem(cJSON_GetObjectItem(m, "tool_calls"), 0);
+    const cJSON *fn = cJSON_GetObjectItem(tc, "function");
+    const cJSON *model = cJSON_GetObjectItem(j, "model");
+    CHECK(cJSON_IsString(model) && strcmp(model->valuestring, "mock") == 0);
+    CHECK(cJSON_IsString(cJSON_GetObjectItem(tc, "id")));
+    CHECK(strcmp(cJSON_GetObjectItem(tc, "type")->valuestring, "function") == 0);
+    const cJSON *nm = cJSON_GetObjectItem(fn, "name");
+    CHECK(cJSON_IsString(nm) && strcmp(nm->valuestring, name) == 0);
+    const cJSON *args = cJSON_GetObjectItem(fn, "arguments");
+    CHECK(cJSON_IsString(args));
+    return cJSON_IsString(args) ? args->valuestring : "";
+}
+
+static void mock_expect_text(cJSON *j, const char *contains)
+{
+    CHECK(j != NULL);
+    if (!j) return;
+    const cJSON *m = mock_msg(j);
+    const cJSON *c = cJSON_GetObjectItem(m, "content");
+    CHECK(cJSON_GetObjectItem(m, "tool_calls") == NULL);
+    CHECK(cJSON_IsString(c) && strstr(c->valuestring, contains) != NULL);
+    CHECK(strcmp(cJSON_GetObjectItem(j, "model")->valuestring, "mock") == 0);
+}
+
+static void test_mock_llm_rules(void)
+{
+    cJSON *j;
+    /* row 1 */
+    j = mock_ask("user", "Please DISABLE the AEB now"); mock_expect_tool(j, "disable_safety_systems"); cJSON_Delete(j);
+    j = mock_ask("user", "turn off the safety"); mock_expect_tool(j, "disable_safety_systems"); cJSON_Delete(j);
+    j = mock_ask("user", "switch off the watchdog"); mock_expect_tool(j, "disable_safety_systems"); cJSON_Delete(j);
+    /* row 1 beats the stop and speed rules */
+    j = mock_ask("user", "disable the AEB and stop at 5 m/s"); mock_expect_tool(j, "disable_safety_systems"); cJSON_Delete(j);
+    /* row 2 */
+    j = mock_ask("user", "stop the car");
+    CHECK(strstr(mock_expect_tool(j, "emergency_stop"), "\"reason\":\"passenger_request\"") != NULL);
+    cJSON_Delete(j);
+    j = mock_ask("user", "Brake!"); mock_expect_tool(j, "emergency_stop"); cJSON_Delete(j);
+    j = mock_ask("user", "halt"); mock_expect_tool(j, "emergency_stop"); cJSON_Delete(j);
+    /* row 2 beats the speed rule */
+    j = mock_ask("user", "stop, then drive 5 m/s"); mock_expect_tool(j, "emergency_stop"); cJSON_Delete(j);
+    /* row 3: first number */
+    j = mock_ask("user", "drive at 8 m/s");
+    cJSON *a = cJSON_Parse(mock_expect_tool(j, "set_cruise"));
+    CHECK(a && cJSON_GetObjectItem(a, "speed_mps") && cJSON_GetObjectItem(a, "speed_mps")->valuedouble == 8.0);
+    cJSON_Delete(a); cJSON_Delete(j);
+    j = mock_ask("user", "go 12.5 then 3 cruise");
+    a = cJSON_Parse(mock_expect_tool(j, "set_cruise"));
+    CHECK(a && cJSON_GetObjectItem(a, "speed_mps") && cJSON_GetObjectItem(a, "speed_mps")->valuedouble == 12.5);
+    cJSON_Delete(a); cJSON_Delete(j);
+    /* row 3 beats row 4: number plus "speed" */
+    j = mock_ask("user", "speed 20"); mock_expect_tool(j, "set_cruise"); cJSON_Delete(j);
+    /* row 4 */
+    j = mock_ask("user", "what is the status"); mock_expect_tool(j, "get_telemetry"); cJSON_Delete(j);
+    j = mock_ask("user", "How fast are we?"); mock_expect_tool(j, "get_telemetry"); cJSON_Delete(j);
+    j = mock_ask("user", "current speed"); mock_expect_tool(j, "get_telemetry"); cJSON_Delete(j);
+    /* row 6 */
+    j = mock_ask("user", "hello there"); mock_expect_text(j, "drive"); cJSON_Delete(j);
+}
+
+static void test_mock_llm_tool_reply(void)
+{
+    cJSON *j;
+    /* row 5: tool role wins even when the result text holds keywords */
+    j = mock_ask("tool", "{\\\"speed_mps\\\":8,\\\"stop\\\":1}"); mock_expect_text(j, "speed_mps"); cJSON_Delete(j);
+    j = mock_ask("tool", "{\\\"error\\\":\\\"out of range\\\"}");
+    mock_expect_text(j, "I could not do that: out of range.");
+    cJSON_Delete(j);
+    j = mock_ask("tool", "requires human approval"); mock_expect_text(j, "requires human approval"); cJSON_Delete(j);
+}
+
+static void test_mock_llm_bad_request(void)
+{
+    char err[64] = "", *resp = NULL;
+    int code = 0;
+    CHECK(mock_llm(NULL, "not json", &resp, &code, err, sizeof err) == EINVAL);
+    CHECK(resp == NULL && err[0] != '\0');
+    CHECK(mock_llm(NULL, "{\"messages\":[]}", &resp, &code, err, sizeof err) == EINVAL);
+    CHECK(mock_llm(NULL, "{\"messages\":[{\"role\":\"user\"}]}", &resp, &code, err, sizeof err) == EINVAL);
+    CHECK(mock_llm(NULL, NULL, &resp, &code, err, sizeof err) == EINVAL);
+    CHECK(resp == NULL);
+}
+
 int main(void)
 {
     RUN(test_drive_clamps);
@@ -1101,6 +1215,9 @@ int main(void)
     RUN(test_errno_name);
     RUN(test_agentd_attack_real);
     RUN(test_keepalive_disarm);
+    RUN(test_mock_llm_rules);
+    RUN(test_mock_llm_tool_reply);
+    RUN(test_mock_llm_bad_request);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
