@@ -955,6 +955,8 @@ static int fake_attack(void *ctx, int attack, ag_attack_result_t *res)
     (void)ctx;
     hook_calls++;
     hook_last = attack;
+    if (hook_mode == 3)
+        return ENOENT;
     if (hook_mode == 2) {
         snprintf(res->detail, sizeof res->detail, "cannot run: no pid file");
         return ENOENT;
@@ -1011,6 +1013,13 @@ static void test_agentd_attack_real(void)
     CHECK(!cJSON_HasObjectItem(o, "blocked"));
     cJSON_Delete(o);
     CHECK(hook_calls == 3);
+
+    hook_mode = 3;                                 /* could not run, hook gave no reason: still an error text */
+    o = ask(&a, "ATTACK kill_safety");
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(o, "error")->valuestring, strerror(ENOENT)) == 0);
+    cJSON_Delete(o);
+    hook_calls = 3;
 
     o = ask(&a, "ATTACK nuke");                    /* a bad request never reaches the hook */
     CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")));

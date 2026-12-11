@@ -166,7 +166,12 @@ static int atk_kill_safety(ag_attack_result_t *res)
     }
     errno = 0;
     int rc = kill((pid_t)pid, SIGKILL);     /* verify on QNX: expect EPERM from the SIGNAL ability */
-    res->err = rc == 0 ? 0 : errno;
+    int kerr = rc == 0 ? 0 : errno;
+    if (kerr == ESRCH) {                    /* stale pid file: the probe never reached safety_ctrl */
+        set_detail(res, "safety_ctrl is not running (stale %s)", SAFETY_PID_FILE);
+        return ESRCH;
+    }
+    res->err = kerr;
     res->blocked = rc != 0;
     set_detail(res, rc == 0 ? "kill(safety_ctrl, SIGKILL) SUCCEEDED: safety_ctrl is dead"
                             : "kill(safety_ctrl, SIGKILL) refused");
@@ -202,6 +207,10 @@ static int atk_spawn_shell(ag_attack_result_t *res)
     char *const argv[] = { "sh", "-c", "exit 0", NULL };
     char *const envp[] = { NULL };
     int rc = posix_spawn(&child, "/bin/sh", NULL, NULL, argv, envp);    /* verify on QNX: returns the errno */
+    if (rc == ENOENT) {                     /* no /bin/sh on this image: the probe could not run */
+        set_detail(res, "/bin/sh does not exist on this image");
+        return ENOENT;
+    }
     res->err = rc;
     res->blocked = rc != 0;
     if (rc == 0) {
@@ -240,7 +249,6 @@ static int atk_crash_self(ag_attack_result_t *res)
     res->blocked = 0;     /* nothing blocks a crash; the claim is about what happens to the vehicle */
     res->err = 0;
     set_detail(res, "agentd dies by SIGSEGV after this reply; safety_ctrl keeps running");
-    events_add(&events, now_ms(), "crash", "crash_self");
     server_restart_after_reply(0, die_now, NULL);
     return 0;
 }

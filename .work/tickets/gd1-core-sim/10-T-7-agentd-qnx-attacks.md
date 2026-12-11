@@ -50,3 +50,8 @@ Decisions: ASK: reply shape when err is 0 (probe succeeded) -> omit `errno`/`str
 OPEN (owner, on QNX): every `verify on QNX` spot in `target/qnx/agentd.c`; that `raise(SIGSEGV)` after the reply is what the demo wants; that EPERM is really returned by each probe under the lock.
 
 Applied: test-plan, test-tdd (red test first), skip: review-code subagents: the QNX file cannot run here; own pass over the diff (lock order, cleanup on success, no hard-coded errno).
+
+Review (/review-code, after merge; Standards+Spec+Impact sonnet, Adversary opus+sonnet):
+- Fixed: comment on the wrong declaration in proto_line.h; include order; Makefile verify note for -lsocket/-lslog2; removed unlisted `crash` event; probes serialized by a mutex (two concurrent name_attach would give a wrong-reason "blocked"); kill_safety with a stale pid file (ESRCH) and spawn_shell without /bin/sh (ENOENT) now report "could not run" instead of "blocked"; an empty reason falls back to strerror.
+- Noted: concurrent crash_self clients lose their reply (the process dies anyway); `-c` parsed but not loaded (gd2, spec lists the option); errno omitted when a probe succeeds (decided above); `strerror` not thread-safe (used the same way elsewhere in core); a hook returning blocked=1 with err=0 is not checked (both QNX probes are consistent).
+- Owner on QNX: a stale pid file with `-n` could SIGKILL an unrelated pid (kill_safety only guards pid <= 1); confirm a supervisor restarts agentd after crash_self.

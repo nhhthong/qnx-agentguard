@@ -66,6 +66,7 @@ $(QB)/safety_ctrl: $(SAFETY_SRC) $(HDRS)
 
 AGENTD_SRC = target/qnx/agentd.c target/core/agentd_core.c target/core/proto_line.c \
              target/core/server.c target/core/events.c target/third_party/cJSON.c
+# verify on QNX: -lsocket for the TCP server, -lslog2 for logging
 $(QB)/agentd: $(AGENTD_SRC) $(HDRS)
 	@mkdir -p $(QB)
 	$(QCC) -std=c11 -Wall -Wextra -O2 -D_QNX_SOURCE -Iinclude -Itarget/core -Itarget/third_party \
