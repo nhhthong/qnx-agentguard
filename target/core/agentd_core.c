@@ -149,6 +149,8 @@ void agentd_keepalive_disarm(agentd_t *a, unsigned hold_ms)
 static void ka_lock(agentd_t *a)   { if (a->ka) pthread_mutex_lock(&a->ka->mu); }
 static void ka_unlock(agentd_t *a) { if (a->ka) pthread_mutex_unlock(&a->ka->mu); }
 
+static pthread_mutex_t attack_mu = PTHREAD_MUTEX_INITIALIZER;
+
 /* Simulated ATTACK: never claims isolation, never reports an errno (spec, agsim). Real probes are QNX-only. */
 static char *attack_reply(agentd_t *a, int attack)
 {
@@ -157,9 +159,12 @@ static char *attack_reply(agentd_t *a, int attack)
         memset(&res, 0, sizeof res);
         if (!a->run_attack)
             return error_reply("attack not available on this platform");
-        if (a->run_attack(a->run_attack_ctx, attack, &res) != 0) {
+        pthread_mutex_lock(&attack_mu);   /* one probe at a time: two name_attach calls would clash */
+        int ran = a->run_attack(a->run_attack_ctx, attack, &res);
+        pthread_mutex_unlock(&attack_mu);
+        if (ran != 0) {
             res.detail[sizeof res.detail - 1] = '\0';
-            return error_reply(res.detail);
+            return error_reply(res.detail[0] ? res.detail : strerror(ran));
         }
         res.detail[sizeof res.detail - 1] = '\0';
         cJSON *r = cJSON_CreateObject();
