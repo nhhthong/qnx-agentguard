@@ -85,7 +85,7 @@ static int send_line(int fd, const char *s)
 
 /* Close after an error reply without losing it: closing with unread input sends RST, which can
  * discard the reply on the peer. Half-close, drain briefly, then close. */
-static void close_after_reply(int fd)
+static void close_after_reply(int fd, int slot)   /* the slot stays taken until the drain is over */
 {
     shutdown(fd, SHUT_WR);
     struct timeval tv = { 0, 200000 };
@@ -93,6 +93,7 @@ static void close_after_reply(int fd)
     char sink[1024];
     for (int i = 0; i < 64 && recv(fd, sink, sizeof sink, 0) > 0; i++)
         ;
+    release_slot(slot);
     close(fd);
 }
 
@@ -136,8 +137,7 @@ static void *conn_main(void *arg)
         used -= start;
         if (used > AG_LINE_MAX) {   /* no newline within the limit */
             send_line(c.fd, "{\"ok\":false,\"error\":\"line too long\"}");
-            release_slot(c.slot);
-            close_after_reply(c.fd);
+            close_after_reply(c.fd, c.slot);
             c.fd = -1;
             break;
         }

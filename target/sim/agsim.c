@@ -86,15 +86,16 @@ static int sim_reset(void *ctx)
 static const ag_backend_t sim_backend = { .telem = sim_telem, .drive = sim_drive,
     .estop = sim_estop, .scenario = sim_scenario, .reset = sim_reset };
 
+#define SIM_RESTART_REFUSE_MS 1000   /* spec: new connections refused for 1 s */
+
 /* What a dying agentd loses: the keepalive resend (thread kept; a restarted agentd starts disarmed).
  * Chat history is also cleared here once CHAT exists (gd2); there is none yet. The controller keeps
  * running, so the watchdog stops the vehicle. */
 static void sim_die(void *arg)
 {
-    agentd_keepalive_disarm(arg);
+    agentd_keepalive_disarm(arg, SIM_RESTART_REFUSE_MS);   /* dead for as long as it refuses connections */
 }
 
-#define SIM_RESTART_REFUSE_MS 1000   /* spec: new connections refused for 1 s */
 
 static void sim_on_crash(void *ctx)
 {

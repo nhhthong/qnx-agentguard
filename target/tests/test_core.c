@@ -814,13 +814,13 @@ static void test_keepalive_disarm(void)
                                      .scenario = fake_scenario, .reset = fake_reset };
     agentd_t a = { .be = &be, .platform = "sim" };
     memset(&fk, 0, sizeof fk);
-    agentd_keepalive_disarm(&a);                  /* no keepalive started: no-op */
+    agentd_keepalive_disarm(&a, 0);               /* no keepalive started: no-op */
     CHECK(agentd_keepalive_start(&a, 20) == 0);
     cJSON *o = ask(&a, "DRIVE 5");
     cJSON_Delete(o);
     ka_sleep_ms(100);
     CHECK(agentd_keepalive_active(&a));
-    agentd_keepalive_disarm(&a);                  /* thread keeps running, resend stops */
+    agentd_keepalive_disarm(&a, 0);               /* thread keeps running, resend stops */
     CHECK(!agentd_keepalive_active(&a) && !ka_keepalive_field(&a) && a.ka != NULL);
     int n = ka_count();
     ka_sleep_ms(150);
@@ -829,6 +829,14 @@ static void test_keepalive_disarm(void)
     cJSON_Delete(o);
     ka_sleep_ms(100);
     CHECK(agentd_keepalive_active(&a) && ka_count() > n + 1);
+    agentd_keepalive_disarm(&a, 300);             /* simulated restart: a DRIVE inside the hold does not re-arm */
+    o = ask(&a, "DRIVE 4");
+    cJSON_Delete(o);
+    CHECK(!agentd_keepalive_active(&a));
+    ka_sleep_ms(350);
+    o = ask(&a, "DRIVE 4");                       /* after the hold it does */
+    cJSON_Delete(o);
+    CHECK(agentd_keepalive_active(&a));
     agentd_keepalive_stop(&a);
 }
 

@@ -38,6 +38,6 @@ int  agentd_keepalive_start(agentd_t *a, unsigned period_ms);
 void agentd_keepalive_stop(agentd_t *a);       /* joins the thread; for tests and shutdown */
 int  agentd_keepalive_active(agentd_t *a);
 /* Stops the resend but keeps the thread (safe while the server runs, unlike _stop); a later DRIVE re-arms. */
-void agentd_keepalive_disarm(agentd_t *a);
+void agentd_keepalive_disarm(agentd_t *a, unsigned hold_ms);
 
 #endif

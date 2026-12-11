@@ -50,7 +50,15 @@ Goal: `ATTACK <kind>` works on the simulator without claiming isolation, and `cr
 
 Changed: `proto_line` parses the 5 attack names; `agentd_handle` answers ATTACK (simulated replies only when `agentd_t.simulated` is set; the QNX path answers `attack not available on this platform` until T-7); `agentd_keepalive_disarm` stops the resend without joining the thread; `server_restart_after_reply` runs a callback after the reply is sent, shuts down every connection and refuses new ones (reset, no reply) for the window; connection tracking moved from a counter to a fd slot table (limit 16 unchanged); agsim wires the hooks; own-instance `agsim_own` fixture.
 
-Proof: `make test` -> `334 checks, 0 failures`, `18 passed`; `make qnx-check` ok; `scripts/check-secrets.sh` clean; TSan on test_core clean. Static test goes red when `kill(` is added to agsim.c. crash_self e2e: reply first, both connections dropped, reconnect measured at run time inside 0.3 to 3 s, `keepalive` false, state WATCHDOG_STOP, v <= 0.05. Verdict: VERIFIED.
+Proof: `make test` -> `338 checks, 0 failures`, `18 passed`; `make qnx-check` ok; `scripts/check-secrets.sh` clean; TSan on test_core clean. Static test goes red when `kill(` is added to agsim.c. crash_self e2e: reply first, both connections dropped, reconnect measured at run time inside 0.3 to 3 s, `keepalive` false, state WATCHDOG_STOP, v <= 0.05. Verdict: VERIFIED.
+
+Review (review-code, tier full): Standards, Spec, Adversary (normal, TSan, ASan/UBSan; 50 crash_self rounds with fd and thread counts flat).
+- Fixed: a DRIVE already in flight re-armed keepalive right after `crash_self` (30 of 30 runs). `agentd_keepalive_disarm(a, hold_ms)` now blocks re-arming for the refusal window, under the keepalive mutex; unit test added, the adversary repro gives `bad 0 of 30`.
+- Fixed: `close_after_reply` released the connection slot before its drain (up to 64 x 200 ms), so slow clients could hold 48 connections; the slot is released just before the close (repro: `refused at 16`, `held 16`).
+- Fixed: the `conn_fd` initializer listed 16 values by hand; slots now hold fd + 1 with 0 = free. The restart now opens the refusal window before the simulated death. A comment on `on_crash` was wrong.
+- Fixed: `_Thread_local` and `SO_LINGER` in the portable server carry `/* verify on QNX */`.
+- Kept: `ATTACK\t<kind>` is "unknown request" (the tokenizer splits on spaces, as for every request).
+- Kept: `test_no_real_attack_calls` strips comments only, so a string literal containing `kill(` would be a false positive.
 
 ASK: crash_self `blocked`? -> `false` (a crash is not blocked; `true` would claim isolation); it still carries `simulated: true`, `error: "SIMULATED"`, no errno.
 ASK: keepalive off after the crash? -> `agentd_keepalive_disarm` (not `_stop`, which joins the thread under a running server); a later DRIVE re-arms, as on a restarted agentd.
@@ -58,6 +66,6 @@ ASK: refusal during the window? -> accept then reset (SO_LINGER 0) instead of cl
 ASK: chat history cleared? -> not yet, there is no chat; comment in `sim_die` for gd2.
 Kept: a crash_self from the shared agsim is avoided in tests by using `agsim_own`.
 
-Verify on QNX: none in this ticket's code (sim and portable core only; `server.c` uses `_Thread_local`, `SO_LINGER`, `shutdown`, all POSIX).
+Verify on QNX: `server.c` `_Thread_local` (C11 mode of qcc) and `SO_LINGER` 0 reset; both marked in the code. Nothing else.
 
-Applied: test-plan, test-tdd.
+Applied: test-plan, test-tdd, review-code.

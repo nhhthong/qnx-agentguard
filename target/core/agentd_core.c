@@ -65,6 +65,7 @@ struct agentd_keepalive {
     pthread_t       th;
     unsigned        period_ms;
     int             active, quit;
+    uint64_t        no_arm_until_ms;   /* a simulated restart: DRIVE does not re-arm before this */
     float           speed, steer;
 };
 
@@ -134,13 +135,14 @@ int agentd_keepalive_active(agentd_t *a)
     return on;
 }
 
-void agentd_keepalive_disarm(agentd_t *a)
+void agentd_keepalive_disarm(agentd_t *a, unsigned hold_ms)
 {
     struct agentd_keepalive *k = a->ka;
     if (!k)
         return;
     pthread_mutex_lock(&k->mu);
     k->active = 0;
+    k->no_arm_until_ms = mono_ms() + hold_ms;   /* a DRIVE already in flight must not re-arm it */
     pthread_mutex_unlock(&k->mu);
 }
 
@@ -208,7 +210,8 @@ char *agentd_handle(agentd_t *a, const char *line)
         if (rc == 0 && a->ka) {   /* store the applied command; a DRIVE from any source replaces it */
             a->ka->speed = d.applied_speed_mps;
             a->ka->steer = d.applied_steer_deg;
-            a->ka->active = 1;
+            if (mono_ms() >= a->ka->no_arm_until_ms)
+                a->ka->active = 1;
         }
         ka_unlock(a);
         if (rc != 0) {
