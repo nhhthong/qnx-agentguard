@@ -24,7 +24,7 @@ typedef struct {
     events_t           *events;      /* NULL: nothing is recorded and EVENTS returns an empty list */
     struct agentd_keepalive *ka;  /* NULL until agentd_keepalive_start */
     int                 simulated;   /* 1: ATTACK returns simulated results and touches no real process */
-    void              (*on_crash)(void *ctx);   /* simulated ATTACK crash_self; runs before the reply is sent */
+    void              (*on_crash)(void *ctx);   /* simulated ATTACK crash_self: registers the death, which runs after the reply */
     void               *on_crash_ctx;
 } agentd_t;
 
