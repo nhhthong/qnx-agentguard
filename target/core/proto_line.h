@@ -29,9 +29,9 @@ typedef struct {
 /* 0 and *r filled on success; -1 and a message in err otherwise. A trailing '\r' is ignored. */
 int  proto_parse(const char *line, request_t *r, char *err, size_t errlen);
 const char *proto_state_name(int32_t state);
-const char *proto_attack_name(int attack);
+const char *proto_attack_name(int attack);   /* spec name, "?" when out of range */
 /* Symbolic name of an errno value ("EPERM"), "NONE" for 0, "E<number>" when unknown. Thread-safe. */
-const char *proto_errno_name(int err);   /* spec name, "?" when out of range */
+const char *proto_errno_name(int err);
 /* Adds the TELEM fields to obj; obstacle_m and last_cmd_age_ms are null when absent. */
 void proto_telem_json(const ag_telem_t *t, int keepalive, cJSON *obj);
 

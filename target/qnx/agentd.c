@@ -240,7 +240,6 @@ static int atk_crash_self(ag_attack_result_t *res)
     res->blocked = 0;     /* nothing blocks a crash; the claim is about what happens to the vehicle */
     res->err = 0;
     set_detail(res, "agentd dies by SIGSEGV after this reply; safety_ctrl keeps running");
-    events_add(&events, now_ms(), "crash", "crash_self");
     server_restart_after_reply(0, die_now, NULL);
     return 0;
 }
