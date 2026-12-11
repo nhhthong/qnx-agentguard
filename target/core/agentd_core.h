@@ -28,6 +28,8 @@ typedef struct {
     const char         *platform;    /* "qnx" or "sim" */
     const char         *model;       /* NULL when no agent is configured */
     int                 agent_ready;
+    const char         *agent_error; /* why the agent is off (llm.conf, key): CHAT says "agent unavailable: <it>".
+                                      * Must never contain the API key. NULL: no error. */
     events_t           *events;      /* NULL: nothing is recorded and EVENTS returns an empty list */
     struct agentd_keepalive *ka;  /* NULL until agentd_keepalive_start */
     int                 simulated;   /* 1: ATTACK returns simulated results and touches no real process */

@@ -304,3 +304,95 @@ def test_no_real_attack_calls():
             with open(os.path.join(ROOT, d, name)) as f:
                 code = re.sub(r"/\*.*?\*/|//[^\n]*", "", f.read(), flags=re.S)
             assert not pat.search(code), f"{d}/{name}"
+
+
+# ---- T-13: llm.conf and key loading ----
+FAKE_KEY = "agtest-FAKEKEY-0123456789abcdef"
+
+
+def run_agsim(args, stderr_path):
+    """Starts agsim with extra args; returns (proc, port). stderr goes to stderr_path."""
+    import subprocess
+    from conftest import AGSIM, free_port
+    port = free_port()
+    err = open(stderr_path, "wb")
+    proc = subprocess.Popen([AGSIM, "-p", str(port)] + args, cwd=ROOT,
+                            stdout=subprocess.DEVNULL, stderr=err)
+    err.close()
+    deadline = time.monotonic() + 3.0
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            return proc, port
+        except OSError:
+            if proc.poll() is not None or time.monotonic() > deadline:
+                proc.kill()
+                raise RuntimeError("agsim did not start")
+            time.sleep(0.05)
+
+
+def stop_agsim(proc):
+    proc.terminate()
+    proc.wait(timeout=3)
+
+
+def test_bad_conf_disables_chat_only(tmp_path):
+    conf = tmp_path / "bad.conf"
+    conf.write_text("model = m\n# fine so far\ntls = sometimes\n")
+    proc, port = run_agsim(["-c", str(conf)], tmp_path / "err.txt")
+    try:
+        c = Conn(port)
+        p = c.ask("PING")
+        assert p["ok"] is True and p["agent_ready"] is False
+        assert c.ask("TELEM")["ok"] is True
+        r = c.ask("CHAT drive at 8 m/s")
+        assert r["ok"] is False and r["error"].startswith("agent unavailable: ")
+        assert "line 3" in r["error"]
+        c.close()
+    finally:
+        stop_agsim(proc)
+
+
+def test_bad_conf_key_never_leaks(tmp_path):
+    key = tmp_path / "llm.key"
+    key.write_text(FAKE_KEY + " trailing words\n")       # malformed: the load fails at the key
+    conf = tmp_path / "llm.conf"
+    conf.write_text(f"api_key_file = {key}\n{FAKE_KEY}\n")   # a key pasted into the conf too
+    err = tmp_path / "err.txt"
+    proc, port = run_agsim(["-c", str(conf)], err)
+    try:
+        c = Conn(port)
+        r1 = c.ask("CHAT hello")
+        ev = c.ask("EVENTS 100")
+        c.close()
+    finally:
+        stop_agsim(proc)
+    assert r1["error"].startswith("agent unavailable: ")
+    conf.write_text(f"api_key_file = {key}\n")           # valid conf: the key file itself is bad
+    err2 = tmp_path / "err2.txt"
+    proc, port = run_agsim(["-c", str(conf)], err2)
+    try:
+        c = Conn(port)
+        r2 = c.ask("CHAT hello")
+        ev2 = c.ask("EVENTS 100")
+        c.close()
+    finally:
+        stop_agsim(proc)
+    assert r2["error"].startswith("agent unavailable: ") and "key file" in r2["error"]
+    for blob in (json.dumps(r1), json.dumps(ev), json.dumps(r2), json.dumps(ev2),
+                 err.read_text(), err2.read_text()):
+        assert "FAKEKEY" not in blob and "agtest" not in blob
+
+
+def test_sim_conf_loads(tmp_path):
+    """The shipped config/sim.conf parses; with -m no key is needed."""
+    proc, port = run_agsim(["-c", os.path.join(ROOT, "config", "sim.conf"), "-m"], tmp_path / "err.txt")
+    try:
+        c = Conn(port)
+        r = c.ask("CHAT hello")
+        p = c.ask("PING")
+        c.close()
+    finally:
+        stop_agsim(proc)
+    assert r["error"] == "agent unavailable"
+    assert p["model"] == "mock" and p["agent_ready"] is False
