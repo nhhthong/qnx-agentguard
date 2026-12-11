@@ -4,12 +4,12 @@
 **Parent:** gd2-llm
 **Requirements:** R4.7, R2.5, R7.5
 **Blocked by:** T-12, T-13, T-14
-**Status:** in-review
+**Status:** done
 **Tracker:** #33
 **New infrastructure:** none
 **Files:** target/core/agentd_core.{c,h}, target/sim/agsim.c, target/qnx/agentd.c, Makefile, target/tests/test_core.c, host/tests/test_sim.py
 **Proof:** `make test`: `agsim -m`, `CHAT drive at 8 m/s` gives decision `executed` and the car reaches the speed; an out-of-range request is `rejected`; `disable the AEB` is `denied` and logs a `tool` event; a fake LLM covers unknown tool, bad JSON, budget exhaustion, HTTP 500 and `error.message`; history stops at 6 turns
-**Step:** deliver
+**Step:** close
 **Base:** main @ 87b9bd4
 **Baseline:** `make test`: 842 checks, 0 failures; 39 passed
 
