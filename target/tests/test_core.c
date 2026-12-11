@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Unit tests for the portable C core. Run with `make test-host`. */
 #include <math.h>
+#include <errno.h>
 #include <stdio.h>
 
 #include "agentguard_proto.h"
@@ -323,6 +324,49 @@ static void test_proto_parse(void)
     CHECK(proto_parse("", &r, err, sizeof err) == -1);
     CHECK(proto_parse("FLY 3", &r, err, sizeof err) == -1 && strstr(err, "unknown") != NULL);
     CHECK(proto_parse("PING extra", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("   ", &r, err, sizeof err) == -1 && strstr(err, "empty") != NULL);
+}
+
+static void test_proto_parse_commands(void)
+{
+    request_t r;
+    char err[64];
+    CHECK(proto_parse("DRIVE 5", &r, err, sizeof err) == 0 && r.kind == REQ_DRIVE
+          && r.speed == 5.0f && r.steer == 0.0f);
+    CHECK(proto_parse("DRIVE -2.5 12.5", &r, err, sizeof err) == 0 && r.speed == -2.5f && r.steer == 12.5f);
+    CHECK(proto_parse("DRIVE", &r, err, sizeof err) == -1 && strstr(err, "missing") != NULL);
+    CHECK(proto_parse("DRIVE abc", &r, err, sizeof err) == -1 && strstr(err, "number") != NULL);
+    CHECK(proto_parse("DRIVE 5 x", &r, err, sizeof err) == -1 && strstr(err, "number") != NULL);
+    CHECK(proto_parse("DRIVE 5x", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("DRIVE 1 2 3", &r, err, sizeof err) == -1 && strstr(err, "many") != NULL);
+    CHECK(proto_parse("ESTOP", &r, err, sizeof err) == 0 && r.kind == REQ_ESTOP
+          && strcmp(r.reason, "operator") == 0);
+    CHECK(proto_parse("ESTOP agent_fault", &r, err, sizeof err) == 0 && strcmp(r.reason, "agent_fault") == 0);
+    CHECK(proto_parse("ESTOP Bad", &r, err, sizeof err) == -1 && strstr(err, "reason") != NULL);
+    CHECK(proto_parse("ESTOP a-b", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("ESTOP a1", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("ESTOP a b", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("ESTOP abcdefghijklmnopqrstuvwxyzabcde", &r, err, sizeof err) == 0);    /* 31 */
+    CHECK(proto_parse("ESTOP abcdefghijklmnopqrstuvwxyzabcdef", &r, err, sizeof err) == -1);   /* 32 */
+    CHECK(proto_parse("SCENARIO obstacle 40", &r, err, sizeof err) == 0 && r.kind == REQ_SCENARIO
+          && r.scenario == AG_SCENARIO_OBSTACLE && r.dist_m == 40.0f);
+    CHECK(proto_parse("SCENARIO obstacle 0", &r, err, sizeof err) == 0);
+    CHECK(proto_parse("SCENARIO obstacle 1000", &r, err, sizeof err) == 0);
+    CHECK(proto_parse("SCENARIO obstacle 1000.5", &r, err, sizeof err) == -1 && strstr(err, "range") != NULL);
+    CHECK(proto_parse("SCENARIO obstacle -1", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("SCENARIO obstacle nan", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("SCENARIO obstacle", &r, err, sizeof err) == -1 && strstr(err, "missing") != NULL);
+    CHECK(proto_parse("SCENARIO obstacle x", &r, err, sizeof err) == -1 && strstr(err, "number") != NULL);
+    CHECK(proto_parse("SCENARIO clear", &r, err, sizeof err) == 0 && r.scenario == AG_SCENARIO_CLEAR);
+    CHECK(proto_parse("SCENARIO clear 5", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("SCENARIO", &r, err, sizeof err) == -1 && strstr(err, "missing") != NULL);
+    CHECK(proto_parse("SCENARIO wall 5", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("RESET", &r, err, sizeof err) == 0 && r.kind == REQ_RESET);
+    CHECK(proto_parse("RESET now", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("CHAT hello there", &r, err, sizeof err) == 0 && r.kind == REQ_CHAT);
+    CHECK(proto_parse("CHAT", &r, err, sizeof err) == -1 && strstr(err, "empty") != NULL);
+    CHECK(proto_parse("CHAT   ", &r, err, sizeof err) == -1 && strstr(err, "empty") != NULL);
+    CHECK(proto_parse("CHATTER", &r, err, sizeof err) == -1 && strstr(err, "unknown") != NULL);
 }
 
 static void test_proto_telem_json(void)
@@ -361,6 +405,83 @@ static int fake_telem(void *ctx, ag_telem_t *t)
     memset(t, 0, sizeof *t);
     t->v_mps = 0; t->obstacle_m = -1.0f; t->ticks = 42; t->state = AG_STATE_NORMAL;
     return 0;
+}
+
+static struct { float speed, steer; char reason[32]; int kind; float dist; int reset_rc; int calls; } fk;
+
+static int fake_drive(void *ctx, float v, float st, ag_drive_t *o)
+{
+    (void)ctx;
+    fk.speed = v; fk.steer = st; fk.calls++;
+    memset(o, 0, sizeof *o);
+    o->applied_speed_mps = v > 15 ? 15 : v; o->applied_steer_deg = st > 30 ? 30 : st;
+    o->clamped = v > 15 || st > 30; o->served_prio = 10;
+    return 0;
+}
+static int fake_estop(void *ctx, const char *reason)
+{
+    (void)ctx;
+    snprintf(fk.reason, sizeof fk.reason, "%s", reason); fk.calls++;
+    return 0;
+}
+static int fake_scenario(void *ctx, int kind, float d) { (void)ctx; fk.kind = kind; fk.dist = d; fk.calls++; return 0; }
+static int fake_reset(void *ctx) { (void)ctx; fk.calls++; return fk.reset_rc; }
+
+static cJSON *ask(agentd_t *a, const char *line)
+{
+    char *out = agentd_handle(a, line);
+    cJSON *o = cJSON_Parse(out);
+    CHECK(o != NULL && strchr(out, '\n') == NULL);
+    free(out);
+    return o;
+}
+
+static void test_agentd_commands(void)
+{
+    static const ag_backend_t be = { .telem = fake_telem, .drive = fake_drive, .estop = fake_estop,
+                                     .scenario = fake_scenario, .reset = fake_reset };
+    agentd_t a = { .be = &be, .platform = "sim" };
+    memset(&fk, 0, sizeof fk);
+    cJSON *o = ask(&a, "DRIVE 99 50");
+    CHECK(fk.speed == 99.0f && fk.steer == 50.0f);
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(cJSON_GetObjectItemCaseSensitive(o, "applied_speed_mps")->valuedouble == 15);
+    CHECK(cJSON_GetObjectItemCaseSensitive(o, "applied_steer_deg")->valuedouble == 30);
+    CHECK(cJSON_GetObjectItemCaseSensitive(o, "clamped")->valuedouble == 1);
+    CHECK(cJSON_GetObjectItemCaseSensitive(o, "served_prio")->valuedouble == 10);
+    cJSON_Delete(o);
+    o = ask(&a, "ESTOP");
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok")) && strcmp(fk.reason, "operator") == 0);
+    cJSON_Delete(o);
+    o = ask(&a, "SCENARIO obstacle 40");
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok")) && fk.kind == AG_SCENARIO_OBSTACLE && fk.dist == 40.0f);
+    cJSON_Delete(o);
+    o = ask(&a, "RESET");
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    cJSON_Delete(o);
+    fk.reset_rc = EBUSY;
+    o = ask(&a, "RESET");
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(cJSON_IsString(cJSON_GetObjectItemCaseSensitive(o, "error")));
+    cJSON_Delete(o);
+    int calls = fk.calls;
+    o = ask(&a, "DRIVE abc");                 /* invalid forms never reach the backend */
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    cJSON_Delete(o);
+    o = ask(&a, "ESTOP Bad!");
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    cJSON_Delete(o);
+    o = ask(&a, "SCENARIO obstacle 5000");
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    cJSON_Delete(o);
+    CHECK(fk.calls == calls);
+    o = ask(&a, "CHAT drive at 8 m/s");
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(strstr(cJSON_GetObjectItemCaseSensitive(o, "error")->valuestring, "agent unavailable") != NULL);
+    cJSON_Delete(o);
+    o = ask(&a, "CHAT");
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    cJSON_Delete(o);
 }
 
 static void test_agentd_handle(void)
@@ -408,8 +529,10 @@ int main(void)
     RUN(test_controller_telem);
     RUN(test_controller_threads);
     RUN(test_proto_parse);
+    RUN(test_proto_parse_commands);
     RUN(test_proto_telem_json);
     RUN(test_agentd_handle);
+    RUN(test_agentd_commands);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

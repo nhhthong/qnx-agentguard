@@ -57,7 +57,34 @@ static int sim_telem(void *ctx, ag_telem_t *t)
     return 0;
 }
 
-static const ag_backend_t sim_backend = { .telem = sim_telem };
+/* The simulator serves operator commands at the agent's priority on the target (spec: agentd at 10). */
+#define SIM_SERVED_PRIO 10
+
+static int sim_drive(void *ctx, float speed, float steer, ag_drive_t *out)
+{
+    controller_drive(ctx, now_ms(), speed, steer, SIM_SERVED_PRIO, out);
+    return 0;
+}
+
+static int sim_estop(void *ctx, const char *reason)
+{
+    controller_estop(ctx, reason, SIM_SERVED_PRIO);
+    return 0;
+}
+
+static int sim_scenario(void *ctx, int kind, float dist_m)
+{
+    controller_scenario(ctx, kind, dist_m, SIM_SERVED_PRIO);
+    return 0;
+}
+
+static int sim_reset(void *ctx)
+{
+    return controller_reset(ctx, SIM_SERVED_PRIO) == 0 ? 0 : EBUSY;   /* controller refuses while moving */
+}
+
+static const ag_backend_t sim_backend = { .telem = sim_telem, .drive = sim_drive,
+    .estop = sim_estop, .scenario = sim_scenario, .reset = sim_reset };
 
 static char *handle(void *ctx, const char *line)
 {

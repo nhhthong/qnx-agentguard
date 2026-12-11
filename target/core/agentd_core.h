@@ -8,6 +8,10 @@
 /* How the agent reaches the vehicle. Each returns 0 or an errno value. */
 typedef struct {
     int (*telem)(void *ctx, ag_telem_t *t);
+    int (*drive)(void *ctx, float speed, float steer, ag_drive_t *out);
+    int (*estop)(void *ctx, const char *reason);
+    int (*scenario)(void *ctx, int kind, float dist_m);   /* AG_SCENARIO_CLEAR or _OBSTACLE */
+    int (*reset)(void *ctx);                               /* EBUSY while the vehicle moves */
 } ag_backend_t;
 
 typedef struct {

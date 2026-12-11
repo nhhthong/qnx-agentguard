@@ -10,10 +10,15 @@
 
 #define AG_LINE_MAX 2048
 
-typedef enum { REQ_PING, REQ_TELEM } req_kind_t;
+typedef enum { REQ_PING, REQ_TELEM, REQ_DRIVE, REQ_ESTOP, REQ_SCENARIO, REQ_RESET,
+               REQ_CHAT } req_kind_t;
 
 typedef struct {
     req_kind_t kind;
+    float      speed, steer;   /* DRIVE; steer is 0 when omitted */
+    char       reason[32];     /* ESTOP; "operator" when omitted */
+    int        scenario;       /* SCENARIO: AG_SCENARIO_CLEAR or AG_SCENARIO_OBSTACLE */
+    float      dist_m;         /* SCENARIO obstacle, 0 ... 1000 */
 } request_t;
 
 /* 0 and *r filled on success; -1 and a message in err otherwise. A trailing '\r' is ignored. */
