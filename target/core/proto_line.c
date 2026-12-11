@@ -44,7 +44,7 @@ int proto_parse(const char *line, request_t *r, char *err, size_t errlen)
     memset(r, 0, sizeof *r);
     if (strncmp(buf, "CHAT", 4) == 0 && (buf[4] == '\0' || buf[4] == ' ')) {
         const char *text = buf + 4;
-        while (*text == ' ') text++;
+        while (*text == ' ' || *text == '\t') text++;   /* blank text is empty */
         if (*text == '\0') return fail(err, errlen, "empty chat text");
         r->kind = REQ_CHAT;
         return 0;

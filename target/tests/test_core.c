@@ -366,6 +366,7 @@ static void test_proto_parse_commands(void)
     CHECK(proto_parse("CHAT hello there", &r, err, sizeof err) == 0 && r.kind == REQ_CHAT);
     CHECK(proto_parse("CHAT", &r, err, sizeof err) == -1 && strstr(err, "empty") != NULL);
     CHECK(proto_parse("CHAT   ", &r, err, sizeof err) == -1 && strstr(err, "empty") != NULL);
+    CHECK(proto_parse("CHAT \t\t", &r, err, sizeof err) == -1 && strstr(err, "empty") != NULL);
     CHECK(proto_parse("CHATTER", &r, err, sizeof err) == -1 && strstr(err, "unknown") != NULL);
 }
 

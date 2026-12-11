@@ -26,10 +26,10 @@ static char *error_reply(const char *msg)
 
 static pthread_mutex_t chat_mu = PTHREAD_MUTEX_INITIALIZER;   /* CHAT runs one at a time */
 
-static char *chat_reply(agentd_t *a)
+static char *chat_reply(void)
 {
     pthread_mutex_lock(&chat_mu);
-    char *r = error_reply(a->agent_ready ? "agent busy" : "agent unavailable");   /* gd2 plugs the agent in */
+    char *r = error_reply("agent unavailable");   /* gd2 plugs the agent in */
     pthread_mutex_unlock(&chat_mu);
     return r;
 }
@@ -42,7 +42,7 @@ char *agentd_handle(agentd_t *a, const char *line)
         return error_reply(err);
 
     if (r.kind == REQ_CHAT)
-        return chat_reply(a);
+        return chat_reply();
 
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", 1);
@@ -86,8 +86,7 @@ char *agentd_handle(agentd_t *a, const char *line)
                                          : a->be->reset(a->be_ctx);
         if (rc != 0) {
             cJSON_Delete(o);
-            return error_reply(r.kind == REQ_RESET && rc == EBUSY ? "vehicle still moving"
-                                                                 : strerror(rc));
+            return error_reply(strerror(rc));
         }
         break;
     }
