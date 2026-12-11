@@ -22,3 +22,6 @@
 ## Test plan (added by /dev:implement-ticket)
 
 ## Result
+
+## Review tier
+Full (5 axes): touches the key, the network and locking. Use the safety checklist in docs/agents/workflow.md. Fixes ride in this ticket's PR.
