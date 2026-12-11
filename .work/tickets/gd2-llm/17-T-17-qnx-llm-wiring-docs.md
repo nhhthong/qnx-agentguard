@@ -22,3 +22,6 @@
 ## Test plan (added by /dev:implement-ticket)
 
 ## Result
+
+## Review tier
+Standards + Spec only: wiring and docs. Fixes ride in this ticket's PR.

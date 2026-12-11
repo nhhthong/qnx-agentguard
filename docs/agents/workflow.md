@@ -17,6 +17,21 @@ Delivery `pr`:
 - **Reviewers**: owner (`nhhthong`)
 - **Other rules**: `make test` and `make qnx-check` pass and `scripts/check-secrets.sh` is clean before a PR (once they exist)
 
+## Delivery loop (retro 2026-12-11, D-16)
+
+One PR per ticket carries everything: code, review fixes, and the ticket file set to `done` with its spec-index line. No separate "chore" PR for status or notes; a note found after merge rides with the next ticket's PR.
+
+1. **Safety checklist first.** The implement prompt includes this list, so the Adversary finds new faults only:
+   - an API key never reaches a reply, event, log or error, including echoed arguments and names;
+   - input from the LLM or network: NUL bytes (`\u0000`), trailing bytes after JSON, oversized or deeply nested values, clipping on UTF-8 boundaries;
+   - state captured before a wait (ESTOP, RESET, restart) is checked again after it; no action runs from a stale request;
+   - nothing can queue without a bound; the operator path (ESTOP) keeps a connection slot and never waits on CHAT;
+   - every wait has a deadline; every new lock has a stated order; no nested call on a held non-recursive mutex.
+2. **Review tier by risk.** Full five axes (Standards, Spec, Impact, Adversary x2) when the ticket touches safety, secrets, network or locking (T-16). Standards + Spec only for wiring, docs or tests (T-17).
+3. **Review fixes in the same PR**, and a regression test per Act-on finding. Run the new test against the old code once and note whether it was red.
+4. **Progress line**, the last line of every turn: `ticket . step . PR . CI . waiting on you`. Source: `node .claude/skills/session-progress/state.mts`.
+5. **Hard timeouts.** Run `timeout 100 make test` (or a single binary) in the foreground. Anything longer goes in the background with a `timeout`. A hung test is killed by pid and reported, never waited on.
+
 ## What Mode decides
 
 | | `micromanagement` | `empowerment` |
