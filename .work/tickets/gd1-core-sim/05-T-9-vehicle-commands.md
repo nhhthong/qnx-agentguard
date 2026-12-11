@@ -4,12 +4,12 @@
 **Parent:** gd1-core-sim
 **Requirements:** R2.4, R3.3, R4.3, R7.1, R10.1, R10.2
 **Blocked by:** T-5
-**Status:** in-review
+**Status:** done
 **Tracker:** #13
 **New infrastructure:** none
 **Files:** target/core/proto_line.c, target/core/agentd_core.c, target/sim/agsim.c, target/tests/test_core.c, host/tests/test_sim.py
 **Proof:** `make test` passes: `DRIVE 99 50` returns `applied_speed_mps` 15, `applied_steer_deg` 30, `clamped` 1, `served_prio` 10; AEB stops before an obstacle; ESTOP latched; RESET refused while moving, accepted at standstill; CHAT answers "agent unavailable"
-**Step:** deliver
+**Step:** close
 **Base:** 0090130
 **Baseline:** green (`make test`: 118 C checks, 7 pytest)
 

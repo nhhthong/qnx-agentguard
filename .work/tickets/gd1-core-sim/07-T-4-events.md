@@ -4,12 +4,12 @@
 **Parent:** gd1-core-sim
 **Requirements:** R2.4, R10.1, R10.2
 **Blocked by:** T-9
-**Status:** in-review
+**Status:** done
 **Tracker:** #6
 **New infrastructure:** none
 **Files:** target/core/events.h, target/core/events.c, target/core/agentd_core.c, target/core/proto_line.c, target/sim/agsim.c, target/tests/test_core.c, host/tests/test_sim.py, Makefile
 **Proof:** `make test`: unit tests for a 128-entry ring (overflow drops oldest, newest n oldest-first) and EVENTS range errors; test_sim sends `ESTOP test_reason` then `EVENTS 5` and sees `start` then `estop` with detail `test_reason`
-**Step:** review
+**Step:** close
 **Base:** ccb5979
 **Baseline:** green (`make test`: 181 checks, 0 failures; 13 pytest passed)
 
