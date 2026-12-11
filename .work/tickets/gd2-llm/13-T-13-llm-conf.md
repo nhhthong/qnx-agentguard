@@ -4,12 +4,12 @@
 **Parent:** gd2-llm
 **Requirements:** R2.7
 **Blocked by:** None (can start immediately)
-**Status:** in-review
+**Status:** done
 **Tracker:** #31
 **New infrastructure:** none
 **Files:** target/core/llm_conf.{h,c}, target/sim/agsim.c, target/qnx/agentd.c, config/sim.conf, target/tests/test_core.c, host/tests/test_sim.py
 **Proof:** `make test`: defaults equal the spec table; a bad line gives `agent_ready=false`; agsim with a bad conf still answers PING and TELEM, and CHAT returns `agent unavailable: <reason>` without any key text
-**Step:** deliver
+**Step:** close
 **Base:** f9df000
 **Baseline:** green (`make test`: 432 checks, 0 failures; 19 pytest passed)
 

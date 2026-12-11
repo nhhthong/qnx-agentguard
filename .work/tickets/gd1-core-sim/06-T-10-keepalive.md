@@ -4,12 +4,12 @@
 **Parent:** gd1-core-sim
 **Requirements:** R4.4, R2.4, R10.2
 **Blocked by:** T-9
-**Status:** in-review
+**Status:** done
 **Tracker:** #14
 **New infrastructure:** none
 **Files:** target/core/agentd_core.h, target/core/agentd_core.c, target/sim/agsim.c, target/tests/test_core.c, host/tests/test_sim.py
 **Proof:** `make test` passes: a unit test with an injected period and a counting fake backend shows resends and stop on ESTOP/RESET; test_sim drives 5 m/s once, waits 2 s, TELEM still shows v ≈ 5 and NORMAL, `keepalive` true
-**Step:** review
+**Step:** close
 **Base:** ccb5979
 **Baseline:** green (`make test`: 13 pytest passed, test_core 0 failures)
 

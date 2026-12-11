@@ -4,12 +4,12 @@
 **Parent:** gd1-core-sim
 **Requirements:** R5.5, R7.2, R7.3
 **Blocked by:** T-4, T-10
-**Status:** in-review
+**Status:** done
 **Tracker:** #8
 **New infrastructure:** none
 **Files:** target/core/proto_line.h, target/core/proto_line.c, target/core/agentd_core.h, target/core/agentd_core.c, target/core/server.h, target/core/server.c, target/sim/agsim.c, target/tests/test_core.c, host/tests/conftest.py, host/tests/test_sim.py
 **Proof:** `make test-py`: 4 attacks return `simulated: true`, `blocked: true`, `error: "SIMULATED"` with no errno; `crash_self` drops the connection, reconnect succeeds within 0.3–3 s, car is in WATCHDOG_STOP
-**Step:** review
+**Step:** close
 **Base:** 0a25afc
 **Baseline:** green (`make test`: 260 checks, 0 failures; 15 passed)
 

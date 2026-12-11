@@ -9,7 +9,7 @@
 **New infrastructure:** none (OpenSSL already links on the host)
 **Files:** target/core/llm_http.{h,c}, target/tests/llm_probe.c, host/tests/test_transport.py, Makefile
 **Proof:** `make test` runs `test_transport.py`: the probe against a local Python HTTPS server (self-signed `localhost`) and an HTTP server returns the body for Content-Length, chunked and close-delimited replies; untrusted CA and wrong host give a `tls` error with 0 bytes received by the server; a stalled server fails at `timeout_s`; a body over 1 MiB is refused; a base_url path prefix is added once
-**Step:** deliver
+**Step:** close
 **Base:** f9df000 (main)
 **Baseline:** `make test` green at f9df000: test_core 432 checks, 0 failures; pytest 19 passed
 

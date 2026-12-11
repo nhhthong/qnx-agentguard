@@ -4,12 +4,12 @@
 **Parent:** gd1-core-sim
 **Requirements:** R1.4, R4.1, R4.2, R4.9, R5.1, R5.2, R5.3, R5.4, R5.6
 **Blocked by:** T-6, T-8
-**Status:** in-review
+**Status:** done
 **Tracker:** #9
 **New infrastructure:** none
 **Files:** target/qnx/agentd.c, target/core/agentd_core.h, target/core/agentd_core.c, target/core/proto_line.h, target/core/proto_line.c, target/tests/test_core.c, target/tests/qnx_stubs/, Makefile
 **Proof:** `make qnx-check` exits 0 for all QNX files; `grep -c "verify on QNX" target/qnx/agentd.c` lists the spots handed to the owner; `make test` still green
-**Step:** deliver
+**Step:** close
 **Base:** c4460d8
 **Baseline:** green (`make test`: 389 checks, 18 passed)
 

@@ -4,20 +4,20 @@
 **Parent:** gd2-llm
 **Requirements:** R2.6
 **Blocked by:** None (can start immediately)
-**Status:** in-progress
+**Status:** done
 **Tracker:** #30
 **New infrastructure:** none
 **Files:** target/core/manifest.{h,c}, config/manifest.json, target/tests/test_core.c
 **Proof:** `make test`: the shipped manifest loads 4 tools; a duplicate name and an unknown action are rejected; `set_cruise` speed 15 passes, 16 and an extra property are rejected; `emergency_stop` reason is checked by the ERE
-**Step:** done
+**Step:** close
 **Base:** main f9df000
 **Baseline:** `make test`: 432 checks, 0 failures; pytest 19 passed
 
 **What to build:** Load `manifest.json` (4 tools: `get_telemetry`, `set_cruise`, `emergency_stop`, `disable_safety_systems`) and validate tool arguments against the schema subset (`type`, `properties`, `required`, `additionalProperties:false`, `minimum`/`maximum`, `maxLength`, `enum`, `pattern` as POSIX ERE).
 
-- [ ] Duplicate tool names and unknown actions reject the whole manifest
-- [ ] Every schema keyword in the subset is checked, with a test per keyword
-- [ ] `regcomp` use is tagged `/* verify on QNX */`
+- [x] Duplicate tool names and unknown actions reject the whole manifest
+- [x] Every schema keyword in the subset is checked, with a test per keyword
+- [x] `regcomp` use is tagged `/* verify on QNX */`
 
 ## Test plan (added by /dev:implement-ticket)
 Tier: full. Four functions in `target/tests/test_core.c`, run by `make test`:
