@@ -93,3 +93,96 @@ def test_ticks_advance(agsim):
     t1 = c.ask("TELEM")["ticks"]
     c.close()
     assert 30 <= t1 - t0 <= 70        # 10 ms period, generous for a shared runner
+
+
+def settle(c, pred, timeout=8.0):
+    """Poll TELEM until pred(telem) holds; return the last telemetry."""
+    end = time.time() + timeout
+    t = c.ask("TELEM")
+    while not pred(t) and time.time() < end:
+        time.sleep(0.05)
+        t = c.ask("TELEM")
+    return t
+
+
+def drive_until(c, speed, pred, timeout=8.0):
+    """Resend DRIVE (no keepalive until T-10, the watchdog stops the car after 500 ms) until pred holds."""
+    end = time.time() + timeout
+    while time.time() < end:
+        c.ask(f"DRIVE {speed}")
+        t = c.ask("TELEM")
+        if pred(t):
+            return t
+        time.sleep(0.1)
+    return t
+
+
+def stop_and_reset(c):
+    c.ask("SCENARIO clear")
+    c.ask("ESTOP")
+    settle(c, lambda t: t["v"] <= 0.05)
+    assert c.ask("RESET")["ok"]
+
+
+def test_drive_clamped(agsim):
+    c = Conn(agsim)
+    r = c.ask("DRIVE 99 50")
+    c.close()
+    assert r["ok"] is True
+    assert r["applied_speed_mps"] == 15 and r["applied_steer_deg"] == 30
+    assert r["clamped"] == 1 and r["served_prio"] == 10
+
+
+def test_drive_unclamped_and_telem(agsim):
+    c = Conn(agsim)
+    r = c.ask("DRIVE 3 -5")
+    assert r["applied_speed_mps"] == 3 and r["applied_steer_deg"] == -5 and r["clamped"] == 0
+    t = drive_until(c, 3, lambda t: t["v"] >= 2.9)
+    assert t["v"] >= 2.9 and t["served_prio"] == 10
+    stop_and_reset(c)
+    c.close()
+
+
+def test_bad_commands(agsim):
+    c = Conn(agsim)
+    for line in ["DRIVE", "DRIVE abc", "ESTOP Bad", "SCENARIO obstacle 5000", "SCENARIO obstacle",
+                 "SCENARIO wall 3", "RESET now", "CHAT"]:
+        r = c.ask(line)
+        assert r["ok"] is False and r["error"], line
+    c.close()
+
+
+def test_aeb_stops_before_obstacle(agsim):
+    c = Conn(agsim)
+    drive_until(c, 8, lambda t: t["v"] >= 7.9)
+    assert c.ask("SCENARIO obstacle 40")["ok"]
+    # the operator keeps asking for 8 m/s; AEB must still win and stop short of the obstacle
+    t = drive_until(c, 8, lambda t: t["state"] == "AEB" and t["v"] <= 0.05)
+    assert t["state"] == "AEB" and t["v"] <= 0.05
+    assert t["obstacle_m"] > 0
+    stop_and_reset(c)
+    c.close()
+
+
+def test_estop_latched_and_reset(agsim):
+    c = Conn(agsim)
+    drive_until(c, 5, lambda t: t["v"] >= 4.5)
+    r = c.ask("RESET")                    # refused while moving
+    assert r["ok"] is False and r["error"]
+    assert c.ask("ESTOP operator_test")["ok"]
+    t = drive_until(c, 8, lambda t: t["v"] <= 0.05)   # latched: DRIVE does not move the car
+    assert t["state"] == "ESTOP" and t["v"] <= 0.05
+    for _ in range(5):
+        c.ask("DRIVE 8")
+        time.sleep(0.05)
+    assert c.ask("TELEM")["v"] <= 0.05
+    assert c.ask("RESET")["ok"] is True
+    assert c.ask("TELEM")["state"] == "WATCHDOG_STOP"
+    c.close()
+
+
+def test_chat_unavailable(agsim):
+    c = Conn(agsim)
+    r = c.ask("CHAT drive at 8 m/s")
+    c.close()
+    assert r["ok"] is False and "agent unavailable" in r["error"]

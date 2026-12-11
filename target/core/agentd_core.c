@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include "agentd_core.h"
 
+#include <errno.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -22,12 +24,25 @@ static char *error_reply(const char *msg)
     return finish(o);
 }
 
+static pthread_mutex_t chat_mu = PTHREAD_MUTEX_INITIALIZER;   /* CHAT runs one at a time */
+
+static char *chat_reply(void)
+{
+    pthread_mutex_lock(&chat_mu);
+    char *r = error_reply("agent unavailable");   /* gd2 plugs the agent in */
+    pthread_mutex_unlock(&chat_mu);
+    return r;
+}
+
 char *agentd_handle(agentd_t *a, const char *line)
 {
     request_t r;
     char err[64];
     if (proto_parse(line, &r, err, sizeof err) != 0)
         return error_reply(err);
+
+    if (r.kind == REQ_CHAT)
+        return chat_reply();
 
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", 1);
@@ -50,6 +65,33 @@ char *agentd_handle(agentd_t *a, const char *line)
         proto_telem_json(&t, 0, o);
         break;
     }
+    case REQ_DRIVE: {
+        ag_drive_t d;
+        int rc = a->be->drive(a->be_ctx, r.speed, r.steer, &d);
+        if (rc != 0) {
+            cJSON_Delete(o);
+            return error_reply(strerror(rc));
+        }
+        cJSON_AddNumberToObject(o, "applied_speed_mps", d.applied_speed_mps);
+        cJSON_AddNumberToObject(o, "applied_steer_deg", d.applied_steer_deg);
+        cJSON_AddNumberToObject(o, "clamped", d.clamped);
+        cJSON_AddNumberToObject(o, "served_prio", d.served_prio);
+        break;
+    }
+    case REQ_ESTOP:
+    case REQ_SCENARIO:
+    case REQ_RESET: {
+        int rc = r.kind == REQ_ESTOP     ? a->be->estop(a->be_ctx, r.reason)
+               : r.kind == REQ_SCENARIO  ? a->be->scenario(a->be_ctx, r.scenario, r.dist_m)
+                                         : a->be->reset(a->be_ctx);
+        if (rc != 0) {
+            cJSON_Delete(o);
+            return error_reply(strerror(rc));
+        }
+        break;
+    }
+    case REQ_CHAT:   /* handled above */
+        break;
     }
     return finish(o);
 }
