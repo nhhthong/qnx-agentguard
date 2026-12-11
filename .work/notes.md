@@ -27,3 +27,12 @@ I-4 | 2026-12-11 | open | T-15, T-16 | A CHAT whose client has left still runs t
 D-16 | 2026-12-11 | decision | workflow | Delivery loop changed (see docs/agents/workflow.md): one PR per ticket holds code, review fixes and the `done` status; the safety checklist goes into the implement prompt; review tier follows risk (full for T-16, Standards+Spec for T-17); a progress line ends each turn; foreground tests use `timeout 100` :: T-15 needed 6 Act-on fixes and 2 chore PRs, and a deadlocked test hung a turn. Rejected: keep the old loop; skip review for small tickets.
 
 D-17 | 2026-12-11 | decision | workflow, retro | Retro (session-retro) moved four rules from written to checks: `scripts/check-verify-tags.sh` (red on the T-15 `access()` without a tag), `make test-tsan` in CI (red on the old T-10 keepalive test: 2 races), `timeout 100` in the Makefile test targets, `check-tickets.mts` in CI; rule table added to CLAUDE.md section 8 :: each class happened 2-4 times while only written. check-tickets lints ticket structure, not status vs merge, so status lag stays a human step. Rejected: pre-commit hook (not versioned); script that proves new tests red (backlog); splitting test_core.c (backlog, before gd3).
+I-5 | 2026-12-11 | issue | T-16, R4.8 | key prefix in "unknown argument <name>" :: manifest_validate wrote the LLM-chosen name into err[128] before safe_copy masked it, so the clipped name kept up to 110 key characters in the CHAT reply and 25 in the `tool` event
+I-6 | 2026-12-11 | issue | T-16, R4.8 | key with '"' or '\' unmasked in tool args :: the mask searched the printed JSON, where the key is escaped
+I-7 | 2026-12-11 | issue | T-16, R4.6 | LLM reply with trailing bytes or a raw NUL accepted, tool executed :: cJSON_Parse allows trailing data and strlen stops at the NUL
+I-8 | 2026-12-11 | issue | T-16, T-15 | CHAT in flight across ATTACK crash_self drove the restarted agentd (target_v 8, keepalive on) :: only an operator ESTOP bumped stop_gen
+F-1 | 2026-12-11 | fix | T-16 | for I-5: mask_key_tree on the parsed arguments before layer 1 (confirmed)
+F-2 | 2026-12-11 | fix | T-16 | for I-6: mask_key also masks the JSON-escaped key (confirmed)
+F-3 | 2026-12-11 | fix | T-16 | for I-7: cJSON_ParseWithOpts(..., 1) in chat_loop; llm_http_chat refuses a body with a NUL (confirmed)
+F-4 | 2026-12-11 | fix | T-16 | for I-8: agentd_chat_clear bumps stop_gen (confirmed)
+N-3 | 2026-12-11 | note | T-16, T-17, gotcha | agentd_core.c now calls llm_http_chat: the qcc agentd link needs llm_http.c, -DAG_HAVE_TLS and -lssl -lcrypto (T-17)

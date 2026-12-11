@@ -49,6 +49,10 @@ int llm_http_post(const llm_http_cfg_t *cfg, const char *path, const char *extra
 
 void llm_http_resp_free(llm_http_resp_t *r);
 
+/* Tests only: when set, llm_http_post calls it once with the request buffer (headers, which carry the
+ * key, and body) right after that buffer was zeroed, which happens as soon as the send ends. */
+extern void (*llm_http_after_send)(const char *req, size_t n);
+
 /* State for llm_http_chat. */
 typedef struct {
     llm_http_cfg_t cfg;

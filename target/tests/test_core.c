@@ -2044,6 +2044,22 @@ static void test_chat_timing(void)
     free(f.last_req);
 }
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
+/* A loopback port that was free a moment ago and has no listener. */
+static int closed_port(void)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in sa = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t sl = sizeof sa;
+    bind(fd, (struct sockaddr *)&sa, sizeof sa);
+    getsockname(fd, (struct sockaddr *)&sa, &sl);
+    close(fd);
+    return ntohs(sa.sin_port);
+}
+
 static void test_agent_setup(void)
 {
     static const ag_backend_t be = { .telem = fake_telem, .drive = fake_drive, .estop = fake_estop };
@@ -2080,20 +2096,111 @@ static void test_agent_setup(void)
     o = ask(&a, "CHAT hi");
     CHECK(strncmp(str_of(o, "error"), "agent unavailable: ", 19) == 0);
     cJSON_Delete(o);
-    /* real LLM: not plugged in yet (T-16) */
+    /* real LLM (T-16): conf and key load, the HTTP transport is plugged in, the model is the conf's */
     memset(&a, 0, sizeof a);
     a.be = &be; a.platform = "sim";
-    char dir[] = "/tmp/agt15XXXXXX", path[64];
+    char dir[] = "/tmp/agt16XXXXXX", path[64], kpath[64];
     CHECK(mkdtemp(dir) != NULL);
     snprintf(path, sizeof path, "%s/llm.conf", dir);
-    FILE *fp = fopen(path, "w");
-    fprintf(fp, "api_key_file =\nmanifest_file = config/manifest.json\n");
+    snprintf(kpath, sizeof kpath, "%s/llm.key", dir);
+    FILE *fp = fopen(kpath, "w");
+    fprintf(fp, "unit-test-key-0001\n");
+    fclose(fp);
+    fp = fopen(path, "w");
+    fprintf(fp, "base_url = http://127.0.0.1:%d/v1\ntls = off\nmodel = test-model\napi_key_file = %s\n"
+                "manifest_file = config/manifest.json\n", closed_port(), kpath);
+    fclose(fp);
+    CHECK(agentd_agent_setup(&a, &c, &m, path, NULL, 0, err, sizeof err) == 0);
+    CHECK(a.agent_ready == 1 && a.llm != NULL && a.llm != mock_llm && a.agent_error == NULL);
+    CHECK(a.model && strcmp(a.model, "test-model") == 0 && strcmp(c.api_key, "unit-test-key-0001") == 0);
+    o = ask(&a, "PING");
+    CHECK(strcmp(str_of(o, "model"), "test-model") == 0);
+    cJSON_Delete(o);
+    /* nothing listens on that port: CHAT fails with the transport's kind, never the key */
+    o = ask(&a, "CHAT drive at 8 m/s");
+    CHECK(!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(strncmp(str_of(o, "error"), "connect: ", 9) == 0);
+    char *txt = cJSON_PrintUnformatted(o);
+    CHECK(txt && strstr(txt, "unit-test-key-0001") == NULL);
+    free(txt);
+    cJSON_Delete(o);
+    manifest_free(&m);
+    llm_conf_clear(&c);
+    /* real LLM with no key file: still unavailable */
+    memset(&a, 0, sizeof a);
+    a.be = &be; a.platform = "sim";
+    fp = fopen(path, "w");
+    fprintf(fp, "api_key_file = %s/missing.key\nmanifest_file = config/manifest.json\n", dir);
     fclose(fp);
     CHECK(agentd_agent_setup(&a, &c, &m, path, NULL, 0, err, sizeof err) == -1);
-    CHECK(a.agent_ready == 0 && a.llm == NULL && a.agent_error == err && strstr(err, "transport") != NULL);
-    manifest_free(&m);
+    CHECK(a.agent_ready == 0 && a.llm == NULL && a.agent_error == err && strstr(err, "key") != NULL);
     unlink(path);
+    unlink(kpath);
     rmdir(dir);
+}
+
+/* ---- T-16: the HTTP request buffer (it holds the Authorization header) is zeroed after send ---- */
+
+typedef struct { int ls; char got[4096]; size_t n; } one_shot_t;
+
+static void *one_shot_serve(void *arg)   /* reads one request, answers 200 {} */
+{
+    one_shot_t *s = arg;
+    int c = accept(s->ls, NULL, NULL);
+    if (c < 0)
+        return NULL;
+    for (;;) {
+        ssize_t k = recv(c, s->got + s->n, sizeof s->got - 1 - s->n, 0);
+        if (k <= 0)
+            break;
+        s->n += (size_t)k;
+        s->got[s->n] = '\0';
+        char *h = strstr(s->got, "\r\n\r\n");
+        if (h && strlen(h + 4) >= 2)   /* body "{}" */
+            break;
+    }
+    static const char rep[] = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+    send(c, rep, sizeof rep - 1, 0);
+    close(c);
+    return NULL;
+}
+
+static int    wiped_calls, wiped_all_zero;
+static size_t wiped_len;
+
+static void record_wipe(const char *buf, size_t n)
+{
+    wiped_calls++;
+    wiped_len = n;
+    wiped_all_zero = 1;
+    for (size_t i = 0; i < n; i++)
+        if (buf[i] != 0)
+            wiped_all_zero = 0;
+}
+
+static void test_llm_request_wiped(void)
+{
+    one_shot_t s = { .ls = socket(AF_INET, SOCK_STREAM, 0) };
+    struct sockaddr_in sa = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t sl = sizeof sa;
+    CHECK(s.ls >= 0 && bind(s.ls, (struct sockaddr *)&sa, sizeof sa) == 0 && listen(s.ls, 1) == 0);
+    CHECK(getsockname(s.ls, (struct sockaddr *)&sa, &sl) == 0);
+    pthread_t th;
+    CHECK(pthread_create(&th, NULL, one_shot_serve, &s) == 0);
+    char url[64];
+    snprintf(url, sizeof url, "http://127.0.0.1:%d/v1", ntohs(sa.sin_port));
+    llm_http_cfg_t cfg = { .base_url = url, .tls = 0, .timeout_s = 5 };
+    llm_http_resp_t r;
+    wiped_calls = 0;
+    llm_http_after_send = record_wipe;
+    int rc = llm_http_post(&cfg, "/chat/completions", "Authorization: Bearer unit-secret-77\r\n", "{}", 2, &r);
+    llm_http_after_send = NULL;
+    pthread_join(th, NULL);
+    close(s.ls);
+    CHECK(rc == 0 && r.status == 200);
+    llm_http_resp_free(&r);
+    CHECK(strstr(s.got, "\r\nAuthorization: Bearer unit-secret-77\r\n") != NULL);   /* it went out */
+    CHECK(wiped_calls == 1 && wiped_len == s.n && wiped_all_zero == 1);
 }
 
 int main(void)
@@ -2162,6 +2269,7 @@ int main(void)
     RUN(test_chat_secrets);
     RUN(test_chat_timing);
     RUN(test_agent_setup);
+    RUN(test_llm_request_wiped);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

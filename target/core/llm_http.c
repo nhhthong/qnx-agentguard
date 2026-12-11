@@ -552,6 +552,17 @@ static int headers_ok(const char *h)
     return h[0] != '\r' && h[0] != '\n';
 }
 
+void (*llm_http_after_send)(const char *req, size_t n);
+
+/* Zeroes n bytes in a way the compiler cannot drop (the request holds the Authorization header).
+ * Same as ag_wipe in llm_conf.c, kept here so llm_probe links llm_http.c alone. */
+static void wipe(void *p, size_t n)
+{
+    volatile unsigned char *b = p;
+    while (n--)
+        *b++ = 0;
+}
+
 int llm_http_post(const llm_http_cfg_t *cfg, const char *path, const char *extra_headers,
                   const char *body, size_t body_len, llm_http_resp_t *out)
 {
@@ -604,16 +615,20 @@ int llm_http_post(const llm_http_cfg_t *cfg, const char *path, const char *extra
         memcpy(req + hl, body, body_len);
 
     int rc = -1;
+    size_t len = 0, cap = LLM_HTTP_MAX_BODY + LLM_HTTP_MAX_HEAD;
     if (tcp_connect(&c, &u, out) != 0)
         goto done;
 #ifdef AG_HAVE_TLS
     if (u.https && tls_start(&c, &u, cfg->ca_file, out) != 0)
         goto done;
 #endif
-    if (conn_write_all(&c, req, (size_t)hl + body_len, out) != 0)
+    int wr = conn_write_all(&c, req, (size_t)hl + body_len, out);
+    wipe(req, (size_t)hl + body_len);   /* spec: the request buffer is zeroed after send */
+    if (llm_http_after_send)
+        llm_http_after_send(req, (size_t)hl + body_len);
+    if (wr != 0)
         goto done;
 
-    size_t len = 0, cap = LLM_HTTP_MAX_BODY + LLM_HTTP_MAX_HEAD;
     for (;;) {
         if (len == cap) {
             fail(out, LLM_ERR_TOO_LARGE, 0, "reply over %u bytes", (unsigned)cap);
@@ -641,6 +656,8 @@ int llm_http_post(const llm_http_cfg_t *cfg, const char *path, const char *extra
     }
 done:
     conn_close(&c);
+    wipe(req, (size_t)hl + body_len);   /* also when connect or TLS failed before the send */
+    wipe(raw, len);                     /* the reply can echo the key */
     free(req);
     free(raw);
     if (rc != 0) {
@@ -670,6 +687,12 @@ int llm_http_chat(void *ctx, const char *request_json, char **response_json,
     *http_code = 0;
     if (llm_http_post(&x->cfg, "/chat/completions", x->extra_headers, request_json,
                       request_json ? strlen(request_json) : 0, &r) == 0) {
+        if (memchr(r.body, '\0', r.body_len)) {   /* the tool loop reads the body as a C string */
+            llm_http_resp_free(&r);
+            if (errlen)
+                snprintf(err, errlen, "http: NUL byte in the reply body");
+            return EPROTO;
+        }
         *response_json = r.body;
         *http_code = r.status;
         if (errlen)

@@ -449,10 +449,15 @@ def test_bad_conf_mock_still_works(tmp_path):
     assert "line 1" in (tmp_path / "err.txt").read_text()   # the conf problem is still reported
 
 
-def test_real_llm_not_plugged(tmp_path):
-    """Without -m the real transport is not wired yet (T-16): CHAT stays unavailable with a reason."""
+def test_real_llm_plugged(tmp_path):
+    """Without -m the real transport is used (T-16): the agent is ready with the conf's model, and a CHAT
+    to an endpoint that is down fails with the transport's reason."""
+    with socket.socket() as t:
+        t.bind(("127.0.0.1", 0))
+        dead = t.getsockname()[1]
     conf = tmp_path / "llm.conf"
-    conf.write_text(f"api_key_file =\nmanifest_file = {ROOT}/config/manifest.json\n")
+    conf.write_text(f"base_url = http://127.0.0.1:{dead}/v1\ntls = off\nmodel = test-model\n"
+                    f"api_key_file =\nmanifest_file = {ROOT}/config/manifest.json\n")
     proc, port = run_agsim(["-c", str(conf)], tmp_path / "err.txt")
     try:
         c = Conn(port)
@@ -461,5 +466,5 @@ def test_real_llm_not_plugged(tmp_path):
         c.close()
     finally:
         stop_agsim(proc)
-    assert p["agent_ready"] is False
-    assert r["ok"] is False and r["error"].startswith("agent unavailable: ")
+    assert p["agent_ready"] is True and p["model"] == "test-model"
+    assert r["ok"] is False and r["error"].startswith("connect: ")

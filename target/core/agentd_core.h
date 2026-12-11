@@ -48,7 +48,7 @@ typedef struct {
                                       * Must never contain the API key. NULL: no error. */
     events_t           *events;      /* NULL: nothing is recorded and EVENTS returns an empty list */
     struct agentd_keepalive *ka;  /* NULL until agentd_keepalive_start */
-    atomic_uint         stop_gen;    /* bumped by every operator ESTOP: a CHAT that began earlier drives no more */
+    atomic_uint         stop_gen;    /* bumped by every operator ESTOP and agentd_chat_clear: a CHAT that began earlier drives no more */
     int                 simulated;   /* 1: ATTACK returns simulated results and touches no real process */
     /* Real ATTACK (simulated == 0). Returns 0 when the probe ran, else an errno and a reason in res->detail.
      * NULL: ATTACK is an error. crash_self registers the death through server_restart_after_reply. */
@@ -57,7 +57,7 @@ typedef struct {
     void              (*on_crash)(void *ctx);   /* simulated ATTACK crash_self: registers the death, which runs after the reply */
     void               *on_crash_ctx;
     /* CHAT tool loop. llm NULL: CHAT answers "agent unavailable[: agent_error]". The mock is mock_llm;
-     * the real transport (llm_http_chat with an llm_http_ctx_t) is plugged in by T-16. */
+     * agentd_agent_setup plugs the real transport (llm_http_chat on conf's endpoint, llm_ctx = a). */
     llm_fn              llm;
     void               *llm_ctx;
     const llm_conf_t   *conf;        /* temperature, max_tool_calls; its api_key is masked in replies. NULL: spec defaults */
@@ -68,14 +68,14 @@ typedef struct {
 /* One request line in, one malloc'd JSON reply out (no trailing newline). Never NULL. */
 char *agentd_handle(agentd_t *a, const char *line);
 
-/* Forgets the chat history (a simulated agentd restart). Safe while a CHAT runs. */
+/* Forgets the chat history (a simulated agentd restart); a CHAT still running drives no more. Safe while a CHAT runs. */
 void agentd_chat_clear(agentd_t *a);
 
 /* Startup step 3, shared by agentd and agsim: loads llm.conf into conf (and the key unless mock),
  * then the manifest into m from conf->manifest_file, or from manifest_fallback when the conf failed
  * (NULL: the conf default). Sets a->conf, manifest, llm, model, agent_ready and agent_error.
- * mock: model "mock" and mock_llm; a bad conf does not disable the mock. Without mock the real
- * transport is not plugged in yet (T-16), so the agent stays unavailable.
+ * mock: model "mock" and mock_llm; a bad conf does not disable the mock. Without mock: model from the conf
+ * and the HTTP transport, which sends "Authorization: Bearer <key>" only when there is a key.
  * Returns 0 when the agent is ready, 1 when it is ready but the conf was ignored (reason in err),
  * -1 when it is unavailable (reason in err, also a->agent_error). err must outlive a. */
 int agentd_agent_setup(agentd_t *a, llm_conf_t *conf, ag_manifest_t *m, const char *conf_path,
