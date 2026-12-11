@@ -194,12 +194,13 @@ def test_events_start_and_estop(agsim):
     r = c.ask("EVENTS 5")
     assert r["ok"] is True
     kinds = [e["kind"] for e in r["events"]]
-    assert kinds[0] == "start" and kinds[-1] == "estop"
+    assert kinds[-1] == "estop"          # newest last; other tests share this agsim, so no position for start
     assert r["events"][-1]["detail"] == "test_reason"
+    assert "start" in [e["kind"] for e in c.ask("EVENTS 100")["events"]]
     assert all(isinstance(e["ms"], (int, float)) for e in r["events"])
     assert r["events"][0]["ms"] <= r["events"][-1]["ms"]
     assert len(c.ask("EVENTS")["events"]) >= 2
-    for bad in ["EVENTS 0", "EVENTS 101", "EVENTS x", "EVENTS 1 2"]:
+    for bad in ["EVENTS 0", "EVENTS 101", "EVENTS x", "EVENTS 1 2", "EVENTS +5", "EVENTS -1"]:
         assert c.ask(bad)["ok"] is False, bad
     stop_and_reset(c)
     c.close()

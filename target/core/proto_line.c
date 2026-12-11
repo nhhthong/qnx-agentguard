@@ -67,8 +67,10 @@ int proto_parse(const char *line, request_t *r, char *err, size_t errlen)
         long n = 20;
         if (args) {
             char *end;
+            if (tok[1][0] < '0' || tok[1][0] > '9')   /* digits only: no sign, no whitespace */
+                return fail(err, errlen, "bad number");
             n = strtol(tok[1], &end, 10);
-            if (end == tok[1] || *end != '\0') return fail(err, errlen, "bad number");
+            if (*end != '\0') return fail(err, errlen, "bad number");
             if (n < 1 || n > 100) return fail(err, errlen, "count out of range (1 to 100)");
         }
         r->kind = REQ_EVENTS; r->count = (int)n;

@@ -564,9 +564,12 @@ static void test_proto_events(void)
     CHECK(proto_parse("EVENTS", &r, err, sizeof err) == 0 && r.kind == REQ_EVENTS && r.count == 20);
     CHECK(proto_parse("EVENTS 1", &r, err, sizeof err) == 0 && r.count == 1);
     CHECK(proto_parse("EVENTS 100", &r, err, sizeof err) == 0 && r.count == 100);
+    CHECK(proto_parse("EVENTS +5", &r, err, sizeof err) == -1 && strstr(err, "number") != NULL);
+    CHECK(proto_parse("EVENTS -1", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("EVENTS \t5", &r, err, sizeof err) == -1);
     CHECK(proto_parse("EVENTS 0", &r, err, sizeof err) == -1 && strstr(err, "range") != NULL);
     CHECK(proto_parse("EVENTS 101", &r, err, sizeof err) == -1 && strstr(err, "range") != NULL);
-    CHECK(proto_parse("EVENTS -1", &r, err, sizeof err) == -1 && strstr(err, "range") != NULL);
+    CHECK(proto_parse("EVENTS -1", &r, err, sizeof err) == -1);
     CHECK(proto_parse("EVENTS abc", &r, err, sizeof err) == -1 && strstr(err, "number") != NULL);
     CHECK(proto_parse("EVENTS 5x", &r, err, sizeof err) == -1);
     CHECK(proto_parse("EVENTS 2.5", &r, err, sizeof err) == -1);
