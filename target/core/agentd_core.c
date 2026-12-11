@@ -9,6 +9,7 @@
 #include <time.h>
 
 #include "cJSON.h"
+#include "llm_http.h"
 #include "proto_line.h"
 
 static char *finish(cJSON *o)
@@ -180,10 +181,46 @@ static const char SYSTEM_PROMPT[] =
 
 void agentd_chat_clear(agentd_t *a)
 {
+    atomic_fetch_add(&a->stop_gen, 1);   /* a CHAT from before the restart drives no more (T-16 review) */
     pthread_mutex_lock(&hist_mu);
     a->hist.n = 0;
     a->hist.epoch++;
     pthread_mutex_unlock(&hist_mu);
+}
+
+/* Overwrites with '*' every copy of key in s, and of key as written inside a JSON string (a key may hold
+ * '"' or '\\', legal key bytes, which JSON text escapes). */
+static void mask_key(char *s, const char *key)
+{
+    size_t kl = key ? strlen(key) : 0;
+    if (kl == 0)
+        return;
+    for (char *p = strstr(s, key); p; p = strstr(p + kl, key))
+        memset(p, '*', kl);
+    char esc[2 * LLM_CONF_KEY_MAX];
+    size_t el = 0;
+    for (const char *k = key; *k && el + 2 < sizeof esc; k++) {
+        if (*k == '"' || *k == '\\')
+            esc[el++] = '\\';
+        esc[el++] = *k;
+    }
+    esc[el] = '\0';
+    if (el != kl)
+        for (char *p = strstr(s, esc); p; p = strstr(p + el, esc))
+            memset(p, '*', el);
+    ag_wipe(esc, sizeof esc);
+}
+
+/* Masks the key in every string and member name of a parsed JSON value, before anything quotes them. */
+static void mask_key_tree(cJSON *o, const char *key)
+{
+    for (; o; o = o->next) {
+        if (o->string)
+            mask_key(o->string, key);
+        if (cJSON_IsString(o) && o->valuestring)
+            mask_key(o->valuestring, key);
+        mask_key_tree(o->child, key);
+    }
 }
 
 /* Copies src into dst (size n), masking every copy of key first and never cutting a UTF-8 character. */
@@ -194,11 +231,9 @@ static void safe_copy(char *dst, size_t n, const char *src, const char *key)
         snprintf(dst, n, "out of memory");
         return;
     }
-    size_t kl = key ? strlen(key) : 0;
-    if (kl > 0)
-        for (char *p = strstr(t, key); p; p = strstr(p + kl, key))
-            memset(p, '*', kl);
+    mask_key(t, key);
     snprintf(dst, n, "%s", t);
+    ag_wipe(t, strlen(t));
     free(t);
     size_t len = strlen(dst), i = len;
     while (i > 0 && ((unsigned char)dst[i - 1] & 0xC0) == 0x80)
@@ -230,11 +265,13 @@ static char *run_tool_call(agentd_t *a, const cJSON *tc, int over_budget, unsign
         args = ja->valuestring[0] ? cJSON_ParseWithOpts(ja->valuestring, NULL, 1) : cJSON_CreateObject();
     else if (cJSON_IsObject(ja))
         args = cJSON_Duplicate(ja, 1);
+    if (args)
+        mask_key_tree(args, api_key(a));   /* before layer 1: its errors quote names and would clip the key */
 
     if (over_budget) {
         snprintf(err, sizeof err, "tool call budget exhausted");
     } else if (t && t->action == AG_ACT_DRIVE && atomic_load(&a->stop_gen) != gen) {
-        snprintf(err, sizeof err, "stopped by the operator since this request began");
+        snprintf(err, sizeof err, "stopped by the operator or a restart since this request began");
     } else if (!t) {
         snprintf(err, sizeof err, "unknown tool");
     } else if (!args) {
@@ -298,17 +335,7 @@ static char *run_tool_call(agentd_t *a, const cJSON *tc, int over_budget, unsign
     }
     cJSON_AddStringToObject(entry, "name", name);
     if (args) {
-        char *txt = cJSON_PrintUnformatted(args);
-        const char *key = api_key(a);
-        if (txt && key && key[0] && strstr(txt, key)) {   /* mask the key, keep the JSON shape */
-            for (char *p = strstr(txt, key); p; p = strstr(p + strlen(key), key))
-                memset(p, '*', strlen(key));
-            cJSON *m = cJSON_Parse(txt);
-            cJSON_Delete(args);
-            args = m ? m : cJSON_CreateObject();
-        }
-        free(txt);
-        cJSON_AddItemToObject(entry, "args", args);
+        cJSON_AddItemToObject(entry, "args", args);   /* the key was masked right after parsing */
     } else {
         char raw[256];
         safe_copy(raw, sizeof raw, cJSON_IsString(ja) ? ja->valuestring : "", api_key(a));
@@ -409,14 +436,19 @@ static char *chat_loop(agentd_t *a, const char *text)
     for (;;) {
         char *body = cJSON_PrintUnformatted(req), *resp = NULL, lerr[200] = "";
         int code = 0, rc = body ? a->llm(a->llm_ctx, body, &resp, &code, lerr, sizeof lerr) : ENOMEM;
+        if (body)
+            ag_wipe(body, strlen(body));   /* spec: the request buffer is zeroed after send */
         free(body);
         if (rc != 0) {
             safe_copy(error, sizeof error, lerr[0] ? lerr : strerror(rc), api_key(a));
             free(resp);
             break;
         }
-        /* cJSON decodes \u0000 into a NUL that would cut names and reasons short: refuse such a reply */
-        cJSON *r = (resp && strstr(resp, "\\u0000")) ? NULL : cJSON_Parse(resp ? resp : "");
+        /* cJSON decodes \u0000 into a NUL that would cut names and reasons short: refuse such a reply.
+         * Nothing may follow the JSON document (a raw NUL in the body is refused by the transport). */
+        cJSON *r = (resp && strstr(resp, "\\u0000")) ? NULL : cJSON_ParseWithOpts(resp ? resp : "", NULL, 1);
+        if (resp)
+            ag_wipe(resp, strlen(resp));   /* a 401 body can echo the key */
         free(resp);
         if (code != 200) {
             http_error(r, code, error, sizeof error, api_key(a));
@@ -505,6 +537,25 @@ static char *chat_reply(agentd_t *a, const char *line)
     return r;
 }
 
+/* The real LLM (llm_fn, ctx is the agentd_t): llm_http_chat with the conf's endpoint. The Authorization
+ * header is built on the stack for this request only and zeroed right after it. */
+static int real_llm(void *ctx, const char *request_json, char **response_json,
+                    int *http_code, char *err, size_t errlen)
+{
+    const llm_conf_t *c = ((const agentd_t *)ctx)->conf;
+    char auth[LLM_CONF_KEY_MAX + 32];
+    llm_http_ctx_t x = { .cfg = { .base_url = c->base_url, .tls = c->tls, .ca_file = c->ca_file,
+                                  .timeout_s = c->timeout_s },
+                         .extra_headers = NULL };
+    if (c->api_key[0]) {   /* spec: the header is sent only when there is a key */
+        snprintf(auth, sizeof auth, "Authorization: Bearer %s\r\n", c->api_key);
+        x.extra_headers = auth;
+    }
+    int rc = llm_http_chat(&x, request_json, response_json, http_code, err, errlen);
+    ag_wipe(auth, sizeof auth);
+    return rc;
+}
+
 int agentd_agent_setup(agentd_t *a, llm_conf_t *conf, ag_manifest_t *m, const char *conf_path,
                        const char *manifest_fallback, int mock, char *err, size_t errlen)
 {
@@ -529,12 +580,13 @@ int agentd_agent_setup(agentd_t *a, llm_conf_t *conf, ag_manifest_t *m, const ch
         return -1;
     }
     a->manifest = m;
-    if (!mock) {   /* T-16 plugs llm_http_chat here */
-        snprintf(err, errlen, "real LLM transport not plugged in yet");
-        a->agent_error = err;
-        return -1;
+    if (mock) {
+        a->llm = mock_llm;
+    } else {
+        a->llm = real_llm;
+        a->llm_ctx = a;
+        a->model = conf->model;
     }
-    a->llm = mock_llm;
     a->agent_ready = 1;
     return conf_ok ? 0 : 1;   /* 1: err still holds the conf problem, as a warning */
 }

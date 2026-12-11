@@ -128,8 +128,8 @@ A rule that repeats while it says `written only` moves up one level at the next 
 | Hung or over-long test (2) | `check: timeout 100` in the Makefile test targets |
 | Ticket files break the ticket rules (2) | `check: node .claude/skills/plan-tickets/check-tickets.mts .work/tickets` (CI) |
 | Key committed | `check: scripts/check-secrets.sh` (CI) |
-| Key echoed in a reply, event or error (2) | written only; shared canary test due with T-16 |
-| Hostile input passes a parser (3) | written only; shared hostile-input test due with T-16 |
+| Key echoed in a reply, event or error (2) | `test: assert_no_secret` in `host/tests/conftest.py` (test_tls.py) |
+| Hostile input passes a parser (3) | `test: test_tls.py::test_hostile_*` (LLM replies) |
 | Regression test not seen red first (2) | written only |
 
 
