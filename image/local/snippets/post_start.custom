@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+# AgentGuard: start safety_ctrl and agentd once deploy.sh has put them on /data.
+# At boot no supervisor runs yet, so a PID file left by the last boot is stale.
+rm -f /data/agentguard/supervisor.pid
+if [ -f /data/agentguard/start.sh ]; then
+    sh /data/agentguard/start.sh
+fi
