@@ -18,3 +18,4 @@ D-11 | 2026-12-11 | decision | T-3, R3.5 | Keep: DRIVE with a reply buffer below
 D-12 | 2026-12-11 | decision | T-4, gd3 | `EVENTS 100` can reach about 7 KB; the spec caps requests only :: `host/target_link.py` and the cockpit must read lines without a 2048-byte cap.
 I-3 | 2026-12-11 | resolved | T-10 | the `test_keepalive` helper now reads the last command under its mutex; TSan on test_core reports nothing.
 
+D-13 | 2026-12-11 | decision | T-11, R4.5, R2.7 | The base_url scheme must match `tls` (https with tls=on, http with tls=off), else a `url` error before any connect :: a key never goes out in clear text by a typo, and tls=on never silently means plain http. Rejected: scheme alone decides (tls key ignored), tls overrides the scheme.

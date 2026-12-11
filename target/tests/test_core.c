@@ -13,6 +13,7 @@
 #include "events.h"
 #include "cJSON.h"
 #include "devctl_check.h"
+#include "llm_http.h"
 #include "mock_llm.h"
 #include "manifest.h"
 
@@ -1061,6 +1062,115 @@ static void test_keepalive_disarm(void)
     agentd_keepalive_stop(&a);
 }
 
+static void test_llm_url(void)
+{
+    llm_url_t u;
+    CHECK(llm_url_parse("https://api.example.com", &u) == 0);
+    CHECK(u.https == 1 && strcmp(u.host, "api.example.com") == 0 && strcmp(u.port, "443") == 0);
+    CHECK(strcmp(u.prefix, "") == 0);
+    CHECK(llm_url_parse("http://10.0.2.2:11434/v1", &u) == 0);
+    CHECK(u.https == 0 && strcmp(u.host, "10.0.2.2") == 0 && strcmp(u.port, "11434") == 0);
+    CHECK(strcmp(u.prefix, "/v1") == 0);
+    CHECK(llm_url_parse("http://h/v1/", &u) == 0 && strcmp(u.prefix, "/v1") == 0);
+    CHECK(llm_url_parse("http://h/", &u) == 0 && strcmp(u.prefix, "") == 0 && strcmp(u.port, "80") == 0);
+    CHECK(llm_url_parse("HTTPS://h:8443/a/b", &u) == 0 && u.https && strcmp(u.prefix, "/a/b") == 0);
+    CHECK(llm_url_parse("ftp://h", &u) == -1);
+    CHECK(llm_url_parse("https://", &u) == -1);
+    CHECK(llm_url_parse("https://:443", &u) == -1);
+    CHECK(llm_url_parse("https://h:0", &u) == -1);
+    CHECK(llm_url_parse("https://h:65536", &u) == -1);
+    CHECK(llm_url_parse("https://h:12x", &u) == -1);
+    CHECK(llm_url_parse("https://h:", &u) == -1);
+    CHECK(llm_url_parse("https://user@h", &u) == -1);
+    CHECK(llm_url_parse("https://h/v1?x=1", &u) == -1);
+    CHECK(llm_url_parse("https://h/v1#x", &u) == -1);
+    CHECK(llm_url_parse("https://h/v1\r\nX: y", &u) == -1);
+    CHECK(llm_url_parse("https://h /v1", &u) == -1);
+    CHECK(llm_url_parse(NULL, &u) == -1);
+    CHECK(strcmp(llm_err_name(LLM_ERR_TLS), "tls") == 0);
+    CHECK(strcmp(llm_err_name(LLM_ERR_TOO_LARGE), "too_large") == 0);
+
+    /* llm_http_chat: errors that stop before any socket is opened */
+    llm_http_ctx_t x = { .cfg = { .base_url = "http://127.0.0.1:9/v1", .tls = 1, .timeout_s = 1 } };
+    char *resp = (char *)1, err[96];
+    int code = -1;
+    CHECK(llm_http_chat(&x, "{}", &resp, &code, err, sizeof err) == EINVAL);
+    CHECK(resp == NULL && code == 0 && strncmp(err, "url: ", 5) == 0);
+    x.cfg.base_url = "gopher://h";
+    x.cfg.tls = 0;
+    CHECK(llm_http_chat(&x, "{}", &resp, &code, err, sizeof err) == EINVAL);
+}
+
+static int parse_str(const char *raw, int eof, int *status, char **body, size_t *n)
+{
+    *body = NULL;
+    return llm_http_parse(raw, strlen(raw), eof, status, body, n);
+}
+
+static void test_llm_parse(void)
+{
+    int st; char *b; size_t n;
+    /* Content-Length */
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel", 0, &st, &b, &n) == 0);
+    CHECK(parse_str("HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello", 0, &st, &b, &n) == 1);
+    CHECK(st == 200 && n == 5 && b && strcmp(b, "hello") == 0);
+    free(b);
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel", 1, &st, &b, &n) == -LLM_ERR_HTTP);
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nContent-Length: 5x\r\n\r\nhello", 0, &st, &b, &n) == -LLM_ERR_HTTP);
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nContent-Length: 1048577\r\n\r\n", 0, &st, &b, &n) == -LLM_ERR_TOO_LARGE);
+    CHECK(parse_str("HTTP/1.0 401 Unauthorized\r\nContent-Length: 0\r\n\r\n", 0, &st, &b, &n) == 1);
+    CHECK(st == 401 && n == 0 && b && b[0] == '\0');
+    free(b);
+    /* headers incomplete */
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nContent-Le", 0, &st, &b, &n) == 0);
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nContent-Le", 1, &st, &b, &n) == -LLM_ERR_HTTP);
+    CHECK(parse_str("SMTP ready\r\n\r\n", 0, &st, &b, &n) == -LLM_ERR_HTTP);
+    CHECK(parse_str("HTTP/1.1 2x0 OK\r\n\r\n", 1, &st, &b, &n) == -LLM_ERR_HTTP);
+    /* chunked, with an extension and a trailer */
+    const char *ch = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                     "4;ext=1\r\nWiki\r\nA\r\npedia in\r\n\r\n0\r\nX-T: 1\r\n\r\n";
+    CHECK(parse_str(ch, 0, &st, &b, &n) == 1);
+    CHECK(n == 14 && b && strcmp(b, "Wikipedia in\r\n") == 0);
+    free(b);
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n", 0,
+                    &st, &b, &n) == 1 && n == 3);
+    free(b);
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n", 0,
+                    &st, &b, &n) == 0);
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n", 1,
+                    &st, &b, &n) == -LLM_ERR_HTTP);
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nabc\r\n", 0,
+                    &st, &b, &n) == -LLM_ERR_HTTP);
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcXY0\r\n\r\n", 0,
+                    &st, &b, &n) == -LLM_ERR_HTTP);
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFFF\r\n", 0,
+                    &st, &b, &n) == -LLM_ERR_TOO_LARGE);
+    /* chunked wins over Content-Length */
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nContent-Length: 99\r\nTransfer-Encoding: chunked\r\n\r\n"
+                    "2\r\nok\r\n0\r\n\r\n", 0, &st, &b, &n) == 1 && n == 2);
+    free(b);
+    /* close-delimited */
+    CHECK(parse_str("HTTP/1.1 200 OK\r\n\r\nabc", 0, &st, &b, &n) == 0);
+    CHECK(parse_str("HTTP/1.1 200 OK\r\n\r\nabc", 1, &st, &b, &n) == 1 && n == 3 && strcmp(b, "abc") == 0);
+    free(b);
+    /* bodies over the cap, all three framings */
+    size_t big = LLM_HTTP_MAX_BODY + 1;
+    char *raw = malloc(big + 256);
+    CHECK(raw != NULL);
+    if (raw) {
+        int h = sprintf(raw, "HTTP/1.1 200 OK\r\n\r\n");
+        memset(raw + h, 'a', big);
+        CHECK(llm_http_parse(raw, h + big, 1, &st, &b, &n) == -LLM_ERR_TOO_LARGE);
+        CHECK(llm_http_parse(raw, h + big - 1, 1, &st, &b, &n) == 1 && n == LLM_HTTP_MAX_BODY);
+        free(b);
+        h = sprintf(raw, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n100001\r\n");
+        memset(raw + h, 'a', big);
+        memcpy(raw + h + big, "\r\n0\r\n\r\n", 7);
+        CHECK(llm_http_parse(raw, h + big + 7, 0, &st, &b, &n) == -LLM_ERR_TOO_LARGE);
+        free(raw);
+    }
+}
+
 /* ---- T-13: llm.conf, key loading, CHAT when the conf failed ---- */
 #include "llm_conf.h"
 #include <unistd.h>
@@ -1509,6 +1619,8 @@ int main(void)
     RUN(test_errno_name);
     RUN(test_agentd_attack_real);
     RUN(test_keepalive_disarm);
+    RUN(test_llm_url);
+    RUN(test_llm_parse);
     RUN(test_llm_conf_defaults);
     RUN(test_llm_conf_parse);
     RUN(test_llm_conf_bad);
