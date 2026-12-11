@@ -86,6 +86,21 @@ static int sim_reset(void *ctx)
 static const ag_backend_t sim_backend = { .telem = sim_telem, .drive = sim_drive,
     .estop = sim_estop, .scenario = sim_scenario, .reset = sim_reset };
 
+/* What a dying agentd loses: the keepalive resend (thread kept; a restarted agentd starts disarmed).
+ * Chat history is also cleared here once CHAT exists (gd2); there is none yet. The controller keeps
+ * running, so the watchdog stops the vehicle. */
+static void sim_die(void *arg)
+{
+    agentd_keepalive_disarm(arg);
+}
+
+#define SIM_RESTART_REFUSE_MS 1000   /* spec: new connections refused for 1 s */
+
+static void sim_on_crash(void *ctx)
+{
+    server_restart_after_reply(SIM_RESTART_REFUSE_MS, sim_die, ctx);
+}
+
 static char *handle(void *ctx, const char *line)
 {
     return agentd_handle(ctx, line);
@@ -128,7 +143,9 @@ int main(int argc, char **argv)
     events_init(&events);
     events_add(&events, now_ms(), "start", "agsim");
     agentd_t a = { .be = &sim_backend, .be_ctx = &ctl, .platform = "sim",
-                   .model = mock ? "mock" : NULL, .agent_ready = 0, .events = &events };
+                   .model = mock ? "mock" : NULL, .agent_ready = 0, .events = &events,
+                   .simulated = 1, .on_crash = sim_on_crash };
+    a.on_crash_ctx = &a;
     if ((rc = agentd_keepalive_start(&a, 200)) != 0) {   /* spec: resend every 200 ms */
         fprintf(stderr, "agsim: keepalive thread: %s\n", strerror(rc));
         return 1;

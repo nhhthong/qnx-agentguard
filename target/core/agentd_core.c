@@ -134,8 +134,39 @@ int agentd_keepalive_active(agentd_t *a)
     return on;
 }
 
+void agentd_keepalive_disarm(agentd_t *a)
+{
+    struct agentd_keepalive *k = a->ka;
+    if (!k)
+        return;
+    pthread_mutex_lock(&k->mu);
+    k->active = 0;
+    pthread_mutex_unlock(&k->mu);
+}
+
 static void ka_lock(agentd_t *a)   { if (a->ka) pthread_mutex_lock(&a->ka->mu); }
 static void ka_unlock(agentd_t *a) { if (a->ka) pthread_mutex_unlock(&a->ka->mu); }
+
+/* Simulated ATTACK: never claims isolation, never reports an errno (spec, agsim). Real probes are QNX-only. */
+static char *attack_reply(agentd_t *a, int attack)
+{
+    if (!a->simulated)
+        return error_reply("attack not available on this platform");
+    int crash = attack == ATK_CRASH_SELF;
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", 1);
+    cJSON_AddStringToObject(o, "attack", proto_attack_name(attack));
+    cJSON_AddStringToObject(o, "platform", a->platform);
+    cJSON_AddBoolToObject(o, "simulated", 1);
+    cJSON_AddBoolToObject(o, "blocked", !crash);   /* nothing is blocked when the process just dies */
+    cJSON_AddStringToObject(o, "error", "SIMULATED");
+    cJSON_AddStringToObject(o, "detail", crash
+        ? "simulated agentd crash and restart; the controller keeps running and the watchdog stops the vehicle"
+        : "simulated result: no real probe ran; run it on QNX for a real result");
+    if (crash && a->on_crash)
+        a->on_crash(a->on_crash_ctx);
+    return finish(o);
+}
 
 char *agentd_handle(agentd_t *a, const char *line)
 {
@@ -146,6 +177,8 @@ char *agentd_handle(agentd_t *a, const char *line)
 
     if (r.kind == REQ_CHAT)
         return chat_reply();
+    if (r.kind == REQ_ATTACK)
+        return attack_reply(a, r.attack);
 
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", 1);
@@ -210,7 +243,8 @@ char *agentd_handle(agentd_t *a, const char *line)
     case REQ_EVENTS:
         add_events_json(a, r.count, o);
         break;
-    case REQ_CHAT:   /* handled above */
+    case REQ_CHAT:     /* handled above */
+    case REQ_ATTACK:
         break;
     }
     return finish(o);
