@@ -20,7 +20,7 @@ SIM_SRC  = target/sim/agsim.c
 HDRS     = $(wildcard include/*.h target/core/*.h target/third_party/*.h)
 B        = build/host
 
-.PHONY: host test-host test-tsan test-py test qnx-check qnx clean
+.PHONY: host test-host test-tsan test-py test qnx-check agentd-link-check qnx clean
 
 host: $(B)/test_core $(B)/agsim
 
@@ -67,6 +67,7 @@ qnx-check:
 	$(CC) -std=c11 -Wall -Wextra -Werror=implicit-function-declaration -fsyntax-only \
 	    -D__QNX__ -D_POSIX_C_SOURCE=200809L -D_XOPEN_SOURCE=700 -I$(QNX_STUB) -Iinclude -Itarget/core -Itarget/third_party $(QNX_SRC)
 	scripts/check-verify-tags.sh
+	$(MAKE) --no-print-directory agentd-link-check
 
 # Real QNX build (owner, with QNX SDP 8.0 sourced): make qnx ARCH=x86_64 | aarch64le
 ARCH    ?= x86_64
@@ -90,12 +91,20 @@ $(QB)/safety_ctrl: $(SAFETY_SRC) $(HDRS)
 AGENTD_SRC = target/qnx/agentd.c target/core/agentd_core.c target/core/proto_line.c \
              target/core/server.c target/core/events.c target/third_party/cJSON.c
 AGENTD_SRC += target/core/llm_conf.c
-AGENTD_SRC += target/core/manifest.c target/core/mock_llm.c
+AGENTD_SRC += target/core/manifest.c target/core/mock_llm.c target/core/llm_http.c
 # verify on QNX: -lsocket for the TCP server, -lslog2 for logging
+# verify on QNX: OpenSSL 3 ships in the SDP (-lssl -lcrypto) and its libs are on the image
+AGENTD_LIBS = -lssl -lcrypto
 $(QB)/agentd: $(AGENTD_SRC) $(HDRS)
 	@mkdir -p $(QB)
-	$(QCC) -std=c11 -Wall -Wextra -O2 -D_QNX_SOURCE -Iinclude -Itarget/core -Itarget/third_party \
-	    -o $@ $(AGENTD_SRC) -lsocket -lslog2 -lm
+	$(QCC) -std=c11 -Wall -Wextra -O2 -D_QNX_SOURCE -DAG_HAVE_TLS -Iinclude -Itarget/core -Itarget/third_party \
+	    -o $@ $(AGENTD_SRC) $(AGENTD_LIBS) -lsocket -lslog2 -lm
+
+# Host link of agentd's portable part: a core file missing from AGENTD_SRC fails here, not on qcc.
+agentd-link-check: $(AGENTD_SRC) target/tests/agentd_link_main.c $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o build/agentd-link-check \
+	    $(filter-out target/qnx/%,$(AGENTD_SRC)) target/tests/agentd_link_main.c $(AGENTD_LIBS) -lpthread -lm
 
 clean:
 	rm -rf build

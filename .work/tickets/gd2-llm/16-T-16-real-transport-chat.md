@@ -4,12 +4,12 @@
 **Parent:** gd2-llm
 **Requirements:** R4.6, R4.8, R10.3
 **Blocked by:** T-11, T-15
-**Status:** in-review
+**Status:** done
 **Tracker:** #34
 **New infrastructure:** none
 **Files:** target/core/agentd_core.c, target/core/agentd_core.h, target/core/llm_http.c, target/core/llm_http.h, target/tests/test_core.c, host/tests/test_tls.py, host/tests/conftest.py, host/tests/test_sim.py, CLAUDE.md
 **Proof:** `make test` runs `test_tls.py`: good run makes 2 requests to `/v1/chat/completions` with the spec body and a Bearer header; untrusted CA and wrong host give a `tls` error and the server saw 0 bytes; a wrong key gives a reply containing `Authentication`; in all four the fake key is absent from the TCP reply, `EVENTS 100` and agsim stderr; a unit test shows the request buffer zeroed after send
-**Step:** deliver
+**Step:** close
 **Base:** b432e7c
 **Baseline:** green (`make test`: 1035 checks, 0 failures; 43 pytest passed)
 

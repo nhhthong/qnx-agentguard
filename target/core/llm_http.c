@@ -378,6 +378,8 @@ static int tls_start(conn_t *c, const llm_url_t *u, const char *ca_file, llm_htt
     SSL_CTX_set_options(c->ctx, SSL_OP_IGNORE_UNEXPECTED_EOF);
 #endif
     SSL_CTX_set_verify(c->ctx, SSL_VERIFY_PEER, NULL);
+    /* verify on QNX: the image has a CA bundle at ca_file (default /data/agentguard/ca-bundle.crt);
+     * OpenSSL's default verify paths, used when ca_file is empty, may be empty there */
     int ok = (ca_file && *ca_file) ? SSL_CTX_load_verify_locations(c->ctx, ca_file, NULL)
                                    : SSL_CTX_set_default_verify_paths(c->ctx);
     if (ok != 1) {
