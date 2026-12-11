@@ -37,12 +37,18 @@ Goal: the car keeps its speed after one DRIVE because agentd resends the applied
 
 Changed: `agentd_core` gets a keepalive block (`agentd_keepalive_start/stop/active`, state behind `agentd_t.ka`, one mutex that also serializes the backend drive/estop/reset calls so no resend can follow an ESTOP); TELEM reports `keepalive`; agsim starts it with 200 ms; unit test `test_keepalive`; e2e `test_keepalive_holds_speed`; `drive_until` docstring updated.
 
-Proof: `make test` -> `209 checks, 0 failures`, `14 passed`; `make qnx-check` ok; `scripts/check-secrets.sh` clean; TSan build of test_core clean. Verdict: VERIFIED.
+Proof: `make test` -> `214 checks, 0 failures`, `14 passed`; `make qnx-check` ok; `scripts/check-secrets.sh` clean; TSan build of test_core clean. Verdict: VERIFIED.
 
-Review (self, tier full): Standards, Spec.
+Review (review-code, tier full): Standards, Spec, Adversary.
+- Fixed: a failed ESTOP left keepalive armed; any ESTOP attempt now disarms it (`test_keepalive` covers it).
+- Fixed: the keepalive mutex is held across backend calls, so it now uses `PTHREAD_PRIO_INHERIT` like the controller mutex (`verify on QNX`).
+- Not fixed, spec-level (I-2 in notes): the resend replays the applied (clamped) value, so `vehicle_drive` no longer sees a clamped command and LIMITED turns NORMAL within 200 ms. The spec says to store the applied value; resending the raw value would raise `clamp_count` 5 times a second. Owner decides.
+- Kept: `agentd_keepalive_stop` frees state and must only run with the server stopped (tests, shutdown).
 - Kept: the resend thread is never joined in agsim (runs for the process lifetime); `agentd_keepalive_stop` exists for tests.
-- Kept: ESTOP and RESET stop keepalive only when the backend returns success; SCENARIO leaves it on.
+- Kept: RESET stops keepalive only when the backend accepts it; a refused RESET and SCENARIO leave it on.
 
 ASK: store the applied (clamped) value or the requested one? -> applied, as the spec says "giá trị đã áp dụng".
 ASK: thread start where the agentd (QNX) main lives? -> no QNX agentd exists yet; its ticket must call `agentd_keepalive_start(&a, 200)` after the sandbox step.
-Applied: both answers above.
+Verify on QNX: `PTHREAD_PRIO_INHERIT` on the keepalive mutex; the keepalive thread priority and the lock held across a real devctl call.
+
+Applied: test-plan, test-tdd, review-code.
