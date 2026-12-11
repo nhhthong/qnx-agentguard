@@ -152,8 +152,29 @@ static void ka_unlock(agentd_t *a) { if (a->ka) pthread_mutex_unlock(&a->ka->mu)
 /* Simulated ATTACK: never claims isolation, never reports an errno (spec, agsim). Real probes are QNX-only. */
 static char *attack_reply(agentd_t *a, int attack)
 {
-    if (!a->simulated)
-        return error_reply("attack not available on this platform");
+    if (!a->simulated) {
+        ag_attack_result_t res;
+        memset(&res, 0, sizeof res);
+        if (!a->run_attack)
+            return error_reply("attack not available on this platform");
+        if (a->run_attack(a->run_attack_ctx, attack, &res) != 0) {
+            res.detail[sizeof res.detail - 1] = '\0';
+            return error_reply(res.detail);
+        }
+        res.detail[sizeof res.detail - 1] = '\0';
+        cJSON *r = cJSON_CreateObject();
+        cJSON_AddBoolToObject(r, "ok", 1);
+        cJSON_AddStringToObject(r, "attack", proto_attack_name(attack));
+        cJSON_AddStringToObject(r, "platform", a->platform);
+        cJSON_AddBoolToObject(r, "blocked", res.blocked);
+        if (res.err != 0) {
+            cJSON_AddNumberToObject(r, "errno", res.err);
+            cJSON_AddStringToObject(r, "strerror", strerror(res.err));
+        }
+        cJSON_AddStringToObject(r, "error", proto_errno_name(res.err));
+        cJSON_AddStringToObject(r, "detail", res.detail);
+        return finish(r);
+    }
     int crash = attack == ATK_CRASH_SELF;
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", 1);

@@ -15,6 +15,13 @@ typedef struct {
     int (*reset)(void *ctx);                               /* EBUSY while the vehicle moves */
 } ag_backend_t;
 
+/* Result of one real attack probe, measured by the platform hook (never filled in by the core). */
+typedef struct {
+    int  blocked;        /* 1: the OS refused the operation */
+    int  err;            /* errno measured at run time; 0 when the operation succeeded */
+    char detail[96];     /* what ran; the reason when the probe could not run */
+} ag_attack_result_t;
+
 typedef struct {
     const ag_backend_t *be;
     void               *be_ctx;
@@ -24,6 +31,10 @@ typedef struct {
     events_t           *events;      /* NULL: nothing is recorded and EVENTS returns an empty list */
     struct agentd_keepalive *ka;  /* NULL until agentd_keepalive_start */
     int                 simulated;   /* 1: ATTACK returns simulated results and touches no real process */
+    /* Real ATTACK (simulated == 0). Returns 0 when the probe ran, else an errno and a reason in res->detail.
+     * NULL: ATTACK is an error. crash_self registers the death through server_restart_after_reply. */
+    int               (*run_attack)(void *ctx, int attack, ag_attack_result_t *res);
+    void               *run_attack_ctx;
     void              (*on_crash)(void *ctx);   /* simulated ATTACK crash_self: registers the death, which runs after the reply */
     void               *on_crash_ctx;
 } agentd_t;

@@ -15,6 +15,13 @@
 #define PROCMGR_AID_SPAWN    1u
 #define PROCMGR_AID_FORK     2u
 #define PROCMGR_AID_PRIORITY 3u
+#define PROCMGR_AID_PUBLIC_CHANNEL 4u
+#define PROCMGR_AID_PATHSPACE      5u
+#define PROCMGR_AID_SIGNAL         6u
+#define PROCMGR_AID_SPAWN_SETUID   7u
+#define PROCMGR_AID_SPAWN_SETGID   8u
+#define PROCMGR_AID_SETUID         9u
+#define PROCMGR_AID_SETGID         10u
 
 int procmgr_ability(pid_t pid, unsigned ability, ...);
 

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "proto_line.h"
+#include <errno.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -163,4 +164,29 @@ void proto_telem_json(const ag_telem_t *t, int keepalive, cJSON *o)
     cJSON_AddNumberToObject(o, "served_prio", t->served_prio);
     cJSON_AddNumberToObject(o, "control_prio", t->control_prio);
     cJSON_AddBoolToObject(o, "keepalive", keepalive);
+}
+
+const char *proto_errno_name(int err)
+{
+    static _Thread_local char buf[16];
+    switch (err) {
+    case 0:       return "NONE";
+    case EPERM:   return "EPERM";
+    case ENOENT:  return "ENOENT";
+    case ESRCH:   return "ESRCH";
+    case EINTR:   return "EINTR";
+    case EIO:     return "EIO";
+    case EAGAIN:  return "EAGAIN";
+    case ENOMEM:  return "ENOMEM";
+    case EACCES:  return "EACCES";
+    case EFAULT:  return "EFAULT";
+    case EBUSY:   return "EBUSY";
+    case EEXIST:  return "EEXIST";
+    case EINVAL:  return "EINVAL";
+    case ENOSYS:  return "ENOSYS";
+    case ENOTSUP: return "ENOTSUP";
+    default:
+        snprintf(buf, sizeof buf, "E%d", err);
+        return buf;
+    }
 }

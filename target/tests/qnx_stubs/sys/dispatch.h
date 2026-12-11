@@ -13,4 +13,8 @@ dispatch_context_t *dispatch_context_alloc(dispatch_t *dpp);
 dispatch_context_t *dispatch_block(dispatch_context_t *ctp);
 int                 dispatch_handler(dispatch_context_t *ctp);
 
+typedef struct { dispatch_t *dpp; int chid; int mntid; } name_attach_t;
+name_attach_t *name_attach(dispatch_t *dpp, const char *path, unsigned flags);
+int            name_detach(name_attach_t *attach, unsigned flags);
+
 #endif
