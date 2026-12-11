@@ -8,6 +8,8 @@ import os
 import re
 import signal
 import subprocess
+import sys
+import threading
 import time
 from pathlib import Path
 
@@ -239,15 +241,19 @@ def test_llm_conf_example_parses(tmp_path):
 # qemu, mkqnximage, qcc, sudo, pip ...). Each stand-in records its arguments in $CALLS/<name>, one
 # call per line, and ssh also records its stdin, which is what the target would have received.
 HOST_SCRIPTS = ("setup-host.sh", "setup-cloud.sh", "install-sdp.sh", "build-image.sh",
-                "run-qemu-user.sh", "deploy.sh", "put-key.sh")
-HOST_QNX = re.compile(r"(^|[\s;(&|\"])(mkqnximage|qcc|slay|chown|source)\s")
+                "run-qemu-user.sh", "deploy.sh", "put-key.sh",
+                "run-bench.sh", "test-target.sh", "test-attacks.sh")
+HOST_QNX = re.compile(r"(^|[\s;(&|\"\'])(mkqnximage|qcc|slay|chown|source|pidin|slog2info|waitfor)\s")
 RECORD = 'n=$(basename "$0"); echo "$*" >>"$CALLS/$n"; echo "$n $*" >>"$CALLS/all"\n'
 HOST_FAKES = {
     # ssh: the target's answers. "test -f" says whether llm.conf exists there (FAKE_CONF=1).
     "ssh": RECORD + 'cat >>"$CALLS/ssh.stdin" 2>/dev/null </dev/stdin || true\n'
            '[ -n "$FAKE_SSH_FAIL" ] && exit 255\n'
            'case "$*" in *"$FAKE_SSH_FAIL_ON"*) [ -n "$FAKE_SSH_FAIL_ON" ] && exit "${FAKE_SSH_RC:-255}";; esac\n'
-           'case "$*" in *"test -f"*) [ -n "$FAKE_CONF" ]; exit;; esac; exit 0\n',
+           'case "$*" in *"test -f"*) [ -n "$FAKE_CONF" ]; exit;; esac\n'
+           # bench.sh R4 says when its agentd runs, after a moment, then records for a while
+           'case "$*" in *"bench.sh R4"*) sleep 0.3; echo marker >>"$CALLS/all"\n'
+           '  echo "bench.sh: R4: agentd started; send the load_gen.py traffic now"; sleep 0.3;; esac; exit 0\n',
     "scp": RECORD + '[ -z "$FAKE_SCP_FAIL" ] || exit 1\n',
     "make": RECORD,
     "qemu-system-x86_64": RECORD,
@@ -260,7 +266,9 @@ HOST_FAKES = {
     "ssh-keygen": RECORD + 'for a; do case "$prev" in -f) : >"$a"; : >"$a.pub";; esac; prev=$a; done\n',
     # python3 -m venv .venv makes a venv whose pip is the pip stand-in
     "python3": RECORD + 'if [ "$1 $2" = "-m venv" ]; then mkdir -p "$3/bin"; ln -sf "$(command -v pip)" "$3/bin/pip"; fi\n',
-    "demo-python": RECORD,
+    # PYTHON for the scripts: records host programs; with FAKE_PY_REAL a `-c` check really runs
+    "demo-python": RECORD + '[ "$1" = -c ] && [ -n "$FAKE_PY_REAL" ] && exec "$REAL_PYTHON" "$@"\n'
+                   'case "$1" in host/load_gen.py) [ -z "$FAKE_LG_FAIL" ] || exit 1;; esac; exit 0\n',
 }
 
 
@@ -274,7 +282,7 @@ def repo(tmp_path):
         dst = r / "scripts" / name
         dst.write_text(open(os.path.join(ROOT, "scripts", name)).read())
         dst.chmod(0o755)
-    for rel in ("config/manifest.json", "config/llm.conf.example", "image/target/start.sh",
+    for rel in ("host/target_link.py", "config/manifest.json", "config/llm.conf.example", "image/target/start.sh",
                 "image/target/stop.sh", "image/target/bench.sh", "image/local/snippets/post_start.custom"):
         (r / rel).write_text(open(os.path.join(ROOT, rel)).read())
     for b in ("safety_ctrl", "agentd", "cpu_hog"):
@@ -287,7 +295,7 @@ def repo(tmp_path):
     ca = tmp_path / "ca.crt"
     ca.write_text("CA")
     env = {"PATH": "%s:/usr/bin:/bin" % fake, "HOME": str(home), "CALLS": str(rec),
-           "CA_BUNDLE": str(ca), "PYTHON": str(fake / "demo-python")}
+           "CA_BUNDLE": str(ca), "PYTHON": str(fake / "demo-python"), "REAL_PYTHON": sys.executable}
     return r, env, rec
 
 
@@ -518,3 +526,127 @@ def test_setup_host(repo, has_key):
     assert keygen == ([] if has_key else ['-t ed25519 -N  -C agentguard-qemu -f %s/.ssh/id_ed25519' % env["HOME"]])
     if not os.access("/dev/kvm", os.W_OK):
         assert "/dev/kvm is missing" in p.stdout
+
+
+
+# --- Acceptance scripts (T-23) -------------------------------------------------------------------
+
+@pytest.fixture
+def fake_qnx():
+    """A target that answers PING as QNX, so the platform check passes without one."""
+    import socket
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen()
+    srv.settimeout(5)
+
+    def serve():
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            with c, c.makefile("rwb") as f:
+                for line in f:
+                    if line.strip() == b"PING":
+                        f.write(b'{"ok":true,"platform":"qnx","agent_ready":true,"model":"mock"}\n')
+                        f.flush()
+
+    th = threading.Thread(target=serve, daemon=True)
+    th.start()
+    yield srv.getsockname()[1]
+    srv.close()
+
+
+def demo_calls(rec):
+    return [c for c in recorded(rec, "demo-python") if not c.startswith("-c ")]
+
+
+@pytest.mark.parametrize("name", ["test-attacks.sh", "test-target.sh"])
+def test_acceptance_refuses_simulator(repo, agsim, name):
+    p = host_run(repo, name, env={"FAKE_PY_REAL": "1", "TARGET_PORT": str(agsim)})
+    assert p.returncode == 2 and "not 'qnx'" in p.stderr, p.stdout + p.stderr
+    assert demo_calls(repo[2]) == [] and recorded(repo[2], "ssh") == []
+    assert not (repo[0] / "output").exists() or not list((repo[0] / "output").glob("evidence-*"))
+
+
+@pytest.mark.parametrize("name", ["test-attacks.sh", "test-target.sh"])
+def test_acceptance_needs_target(repo, name):
+    p = host_run(repo, name, env={"FAKE_PY_REAL": "1", "TARGET_PORT": str(free_port())})
+    assert p.returncode == 2 and "no answer" in p.stderr and demo_calls(repo[2]) == []
+
+
+def test_attacks_on_qnx_runs_screen_3(repo, fake_qnx):
+    p = host_run(repo, "test-attacks.sh", env={"FAKE_PY_REAL": "1", "TARGET_PORT": str(fake_qnx)})
+    assert p.returncode == 0, p.stderr
+    assert demo_calls(repo[2]) == ["host/demo_cli.py --host 127.0.0.1 --port %d --act 3 --out output" % fake_qnx]
+
+
+def test_target_evidence(repo, fake_qnx):
+    r, _, rec = repo
+    p = host_run(repo, "test-target.sh", env={"FAKE_PY_REAL": "1", "TARGET_PORT": str(fake_qnx)})
+    assert p.returncode == 0, p.stderr
+    (out,) = (r / "output").glob("evidence-*")
+    (demo,) = demo_calls(rec)
+    assert demo == "host/demo_cli.py --host 127.0.0.1 --port %d --act all --out output/%s" % (fake_qnx, out.name)
+    assert (out / "target-facts.txt").exists() and (out / "slog2.txt").exists()
+    ssh = (rec / "ssh").read_text()
+    for part in ("pidin", "ls -l /dev/agentguard/vehicle", "cat /dev/agentguard/vehicle",
+                 "ls -l /data/agentguard/llm.key", "supervisor.log", "slog2info -b safety_ctrl",
+                 "slog2info -b agentd"):
+        assert part in ssh, part
+    # the key file is only listed: every mention of it is an `ls -l`
+    at = [m.start() for m in re.finditer(r"/data/agentguard/llm\.key", ssh)]
+    assert at and all(ssh[i - 6:i] == "ls -l " for i in at)
+    seq = [l.split()[0] for l in recorded(rec, "all")]
+    assert seq[-3:] == ["demo-python", "ssh", "ssh"]                 # supervisor.log, slog2 after the screens
+    assert "supervisor.log" in recorded(rec, "ssh")[-2] and "supervisor.log" not in recorded(rec, "ssh")[0]
+
+
+def test_target_passes_demo_failure_on(repo, fake_qnx):
+    fake = Path(repo[1]["PATH"].split(":")[0])
+    write_exec(fake / "demo-python", RECORD + '[ "$1" = -c ] && exec "$REAL_PYTHON" "$@"; exit 1\n')
+    p = host_run(repo, "test-target.sh", env={"TARGET_PORT": str(fake_qnx)})
+    assert p.returncode == 1 and "exited with 1" in p.stdout
+    assert recorded(repo[2], "ssh")[-1].startswith("-o") and "slog2info" in recorded(repo[2], "ssh")[-1]
+
+
+def test_run_bench(repo):
+    r, _, rec = repo
+    p = host_run(repo, "run-bench.sh", "20")
+    assert p.returncode == 0, p.stdout + p.stderr
+    (out,) = (r / "bench/results").iterdir()
+    ssh = [s.rsplit(" ", 3)[-3:] for s in recorded(rec, "ssh")]
+    assert ssh == [["/data/agentguard/bench.sh", "R1", "20"], ["/data/agentguard/bench.sh", "R2", "20"],
+                   ["/data/agentguard/bench.sh", "R4", "20"]]
+    py = demo_calls(rec)
+    assert py[0] == "host/load_gen.py --port 7777 --rate 200 --seconds 15 --wait 10 --json %s/load_gen.json" % out.relative_to(r)
+    assert py[1] == "bench/plot.py %s" % out.relative_to(r)
+    (scp,) = recorded(rec, "scp")
+    files = ["root@127.0.0.1:/data/agentguard/bench/%s.%s" % (n, e) for n in ("R1", "R2", "R4") for e in ("csv", "txt")]
+    assert scp.split()[-7:] == files + ["%s/" % out.relative_to(r)]
+    seq = recorded(rec, "all")
+    assert seq.index("marker") < next(i for i, l in enumerate(seq) if "load_gen.py" in l)   # new agentd first
+    assert "agentd started" in (out / "bench-R4.log").read_text()
+
+
+def test_run_bench_without_load_leaves_r4_out(repo):
+    r, _, rec = repo
+    p = host_run(repo, "run-bench.sh", "20", env={"FAKE_LG_FAIL": "1"})
+    assert p.returncode == 1 and "R4 is left out" in p.stderr
+    (scp,) = recorded(rec, "scp")
+    assert "R4" not in scp and "R2.csv" in scp
+    assert any(c.startswith("bench/plot.py") for c in demo_calls(rec))      # R1 and R2 still plotted
+
+
+@pytest.mark.parametrize("args", [("10",), ("x",), ("-5",)])
+def test_run_bench_refuses_bad_seconds(repo, args):
+    p = host_run(repo, "run-bench.sh", *args)
+    assert p.returncode == 2 and recorded(repo[2], "ssh") == []
+
+
+def test_run_bench_r4_failure(repo):
+    p = host_run(repo, "run-bench.sh", "20", env={"FAKE_SSH_FAIL_ON": "bench.sh R4"})
+    assert p.returncode == 1 and "did not start agentd" in p.stderr
+    assert not any("load_gen" in c for c in demo_calls(repo[2]))
+    assert recorded(repo[2], "scp") == [] and not any("plot.py" in c for c in demo_calls(repo[2]))
