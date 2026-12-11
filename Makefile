@@ -8,6 +8,7 @@ SAN      = -fsanitize=address,undefined -fno-omit-frame-pointer
 CORE_SRC = target/core/vehicle.c target/core/latency.c target/core/controller.c \
            target/core/proto_line.c target/core/agentd_core.c target/core/server.c \
            target/core/events.c target/core/devctl_check.c target/third_party/cJSON.c
+CORE_SRC += target/core/llm_http.c
 TEST_SRC = target/tests/test_core.c
 SIM_SRC  = target/sim/agsim.c
 HDRS     = $(wildcard include/*.h target/core/*.h target/third_party/*.h)
@@ -32,6 +33,13 @@ test-host: $(B)/test_core_san
 $(B)/agsim: $(CORE_SRC) $(SIM_SRC) $(HDRS)
 	@mkdir -p $(B)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(CORE_SRC) $(SIM_SRC) $(LDLIBS)
+
+# LLM transport probe (T-11), driven by host/tests/test_transport.py; built with sanitizers.
+$(B)/llm_probe: target/tests/llm_probe.c target/core/llm_http.c $(HDRS)
+	@mkdir -p $(B)
+	$(CC) $(CFLAGS) $(SAN) $(CPPFLAGS) -o $@ target/tests/llm_probe.c target/core/llm_http.c $(LDLIBS)
+host: $(B)/llm_probe
+test-py: $(B)/llm_probe
 
 test-py: $(B)/agsim
 	python3 -m pytest -q host/tests
