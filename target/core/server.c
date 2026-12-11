@@ -78,9 +78,21 @@ static int send_all(int fd, const char *buf, size_t len)
     return 0;
 }
 
+/* One send for the reply and its newline: a second small send would wait for the peer's delayed
+ * ACK (Nagle), about 40 ms per request. */
 static int send_line(int fd, const char *s)
 {
-    return send_all(fd, s, strlen(s)) == 0 && send_all(fd, "\n", 1) == 0 ? 0 : -1;
+    size_t len = strlen(s);
+    char small[512];
+    char *buf = len + 1 <= sizeof small ? small : malloc(len + 1);
+    if (!buf)
+        return send_all(fd, s, len) == 0 && send_all(fd, "\n", 1) == 0 ? 0 : -1;
+    memcpy(buf, s, len);
+    buf[len] = '\n';
+    int rc = send_all(fd, buf, len + 1);
+    if (buf != small)
+        free(buf);
+    return rc;
 }
 
 /* Close after an error reply without losing it: closing with unread input sends RST, which can
