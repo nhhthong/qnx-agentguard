@@ -1061,6 +1061,190 @@ static void test_keepalive_disarm(void)
     agentd_keepalive_stop(&a);
 }
 
+/* ---- T-13: llm.conf, key loading, CHAT when the conf failed ---- */
+#include "llm_conf.h"
+#include <unistd.h>
+
+#define CONF_FAKE_KEY "agtest-FAKEKEY-0123456789abcdef"
+
+static void test_llm_conf_defaults(void)
+{
+    llm_conf_t c;
+    memset(&c, 0x5a, sizeof c);
+    llm_conf_defaults(&c);
+    CHECK(strcmp(c.base_url, "https://api.deepseek.com") == 0);
+    CHECK(strcmp(c.model, "deepseek-chat") == 0);
+    CHECK(strcmp(c.api_key_file, "/data/agentguard/llm.key") == 0);
+    CHECK(c.tls == 1);
+    CHECK(strcmp(c.ca_file, "/data/agentguard/ca-bundle.crt") == 0);
+    CHECK(c.timeout_s == 20);
+    CHECK(c.temperature == 0.2);
+    CHECK(c.max_tool_calls == 6);
+    CHECK(strcmp(c.manifest_file, "/data/agentguard/manifest.json") == 0);
+    CHECK(c.api_key[0] == '\0');
+    char err[128];
+    llm_conf_t d;
+    CHECK(llm_conf_parse(&d, "", err, sizeof err) == 0);
+    CHECK(memcmp(&c, &d, offsetof(llm_conf_t, api_key)) == 0 && d.api_key[0] == '\0');
+    CHECK(llm_conf_parse(&d, "# only a comment\n\n   \t\n  # indented comment\n", err, sizeof err) == 0);
+    CHECK(strcmp(d.model, "deepseek-chat") == 0 && d.timeout_s == 20);
+}
+
+static void test_llm_conf_parse(void)
+{
+    llm_conf_t c;
+    char err[128];
+    const char *text =
+        "# local endpoint\r\n"
+        "base_url = http://10.0.2.2:11434/v1\r\n"
+        "  model=qwen2.5:7b   # inline comment\n"
+        "api_key_file =\n"
+        "tls = off\n"
+        "ca_file = \n"
+        "timeout_s = 45\n"
+        "temperature = 0\n"
+        "max_tool_calls = 3\n"
+        "manifest_file = config/manifest.json";          /* no final newline */
+    CHECK(llm_conf_parse(&c, text, err, sizeof err) == 0);
+    CHECK(strcmp(c.base_url, "http://10.0.2.2:11434/v1") == 0);
+    CHECK(strcmp(c.model, "qwen2.5:7b") == 0);
+    CHECK(c.api_key_file[0] == '\0' && c.ca_file[0] == '\0');
+    CHECK(c.tls == 0 && c.timeout_s == 45 && c.temperature == 0.0 && c.max_tool_calls == 3);
+    CHECK(strcmp(c.manifest_file, "config/manifest.json") == 0);
+    CHECK(llm_conf_parse(&c, "tls = on\ntemperature = 1.5\n", err, sizeof err) == 0);
+    CHECK(c.tls == 1 && c.temperature == 1.5 && c.timeout_s == 20);   /* other keys back to defaults */
+}
+
+static void test_llm_conf_bad(void)
+{
+    static const char *bad[] = {
+        "colour = blue\n",                       /* unknown key */
+        "just some words\n",                     /* no '=' */
+        " = value\n",                            /* empty key */
+        "tls = maybe\n",
+        "timeout_s = abc\n", "timeout_s = 0\n", "timeout_s = 12x\n", "timeout_s =\n",
+        "temperature = hot\n", "temperature = 3\n", "temperature = -0.1\n",
+        "max_tool_calls = -1\n", "max_tool_calls = 0\n", "max_tool_calls = 1.5\n",
+        "model = a\nmodel = b\n",                /* duplicate */
+        "base_url =\n", "base_url = ftp://x\n", "model =\n", "manifest_file =\n",
+    };
+    char err[128];
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        llm_conf_t c;
+        int rc = llm_conf_parse(&c, bad[i], err, sizeof err);
+        CHECK(rc == -1);
+        if (rc != -1)
+            fprintf(stderr, "  accepted: %s", bad[i]);
+        CHECK(strncmp(err, "line ", 5) == 0);
+    }
+    llm_conf_t c;
+    CHECK(llm_conf_parse(&c, "model = m\n# c\n" CONF_FAKE_KEY "\n", err, sizeof err) == -1);
+    CHECK(strncmp(err, "line 3:", 7) == 0);
+    CHECK(strstr(err, "FAKEKEY") == NULL);       /* a key pasted into the conf is never echoed */
+    CHECK(llm_conf_parse(&c, CONF_FAKE_KEY " = x\n", err, sizeof err) == -1 && !strstr(err, "FAKEKEY"));
+    CHECK(llm_conf_parse(&c, "model = " CONF_FAKE_KEY "\nmodel = " CONF_FAKE_KEY "\n", err, sizeof err) == -1
+          && !strstr(err, "FAKEKEY"));
+    char longv[600];
+    memset(longv, 'a', sizeof longv);
+    memcpy(longv, "model = ", 8);
+    longv[sizeof longv - 1] = '\0';
+    CHECK(llm_conf_parse(&c, longv, err, sizeof err) == -1 && strncmp(err, "line 1:", 7) == 0);
+}
+
+static void conf_write(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL);
+    if (f) {
+        fputs(text, f);
+        fclose(f);
+    }
+}
+
+static int conf_all_zero(const void *p, size_t n)
+{
+    const unsigned char *b = p;
+    for (size_t i = 0; i < n; i++)
+        if (b[i])
+            return 0;
+    return 1;
+}
+
+static void test_llm_conf_key(void)
+{
+    char dir[] = "/tmp/agconfXXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    char conf[64], key[64], text[256], err[256];
+    snprintf(conf, sizeof conf, "%s/llm.conf", dir);
+    snprintf(key, sizeof key, "%s/llm.key", dir);
+    llm_conf_t c;
+
+    CHECK(llm_conf_load(&c, conf, err, sizeof err) == -1);          /* no conf file yet */
+    CHECK(strstr(err, "llm.conf") != NULL);
+
+    snprintf(text, sizeof text, "api_key_file = %s\nmodel = m1\n", key);
+    conf_write(conf, text);
+    CHECK(llm_conf_load(&c, conf, err, sizeof err) == 0 && strcmp(c.model, "m1") == 0);
+    CHECK(c.api_key[0] == '\0');                                     /* load never reads the key */
+    CHECK(llm_conf_read_key(&c, err, sizeof err) == -1);             /* key file missing */
+    CHECK(strstr(err, "key file") != NULL && c.api_key[0] == '\0');
+
+    conf_write(key, CONF_FAKE_KEY "\r\n");
+    CHECK(llm_conf_read_key(&c, err, sizeof err) == 0);
+    CHECK(strcmp(c.api_key, CONF_FAKE_KEY) == 0);
+    llm_conf_clear(&c);
+    CHECK(conf_all_zero(&c, sizeof c));
+
+    static const char *bad_keys[] = { "", " \n\t\n", "agtest FAKEKEY 0123\n", "agtest-\x01-FAKEKEY\n",
+                                      "agtest-FAKEKEY\nsecond line\n" };
+    for (size_t i = 0; i < sizeof bad_keys / sizeof bad_keys[0]; i++) {
+        CHECK(llm_conf_load(&c, conf, err, sizeof err) == 0);
+        conf_write(key, bad_keys[i]);
+        CHECK(llm_conf_read_key(&c, err, sizeof err) == -1);
+        CHECK(!strstr(err, "FAKEKEY") && !strstr(err, "agtest"));
+        CHECK(conf_all_zero(c.api_key, sizeof c.api_key));
+    }
+    char big[LLM_CONF_KEY_MAX + 8];
+    memset(big, 'k', sizeof big);
+    big[sizeof big - 1] = '\0';
+    conf_write(key, big);
+    CHECK(llm_conf_read_key(&c, err, sizeof err) == -1 && !strstr(err, "kkkk"));
+
+    conf_write(conf, "api_key_file =\n");                          /* empty: no key, no error */
+    CHECK(llm_conf_load(&c, conf, err, sizeof err) == 0);
+    CHECK(llm_conf_read_key(&c, err, sizeof err) == 0 && c.api_key[0] == '\0');
+
+    conf_write(conf, "tls = sometimes\n");
+    CHECK(llm_conf_load(&c, conf, err, sizeof err) == -1 && strstr(err, "line 1:") != NULL);
+    unlink(conf);
+    unlink(key);
+    rmdir(dir);
+}
+
+static void test_agentd_chat_conf(void)
+{
+    static const ag_backend_t be = { .telem = fake_telem };
+    agentd_t a = { .be = &be, .platform = "sim", .agent_ready = 0,
+                   .agent_error = "llm.conf line 2: unknown key" };
+    cJSON *o = ask(&a, "CHAT drive at 8 m/s");
+    CHECK(o && cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    cJSON *e = cJSON_GetObjectItemCaseSensitive(o, "error");
+    CHECK(cJSON_IsString(e) && strcmp(e->valuestring, "agent unavailable: llm.conf line 2: unknown key") == 0);
+    cJSON_Delete(o);
+    o = ask(&a, "PING");
+    CHECK(o && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "agent_ready")));
+    cJSON_Delete(o);
+    o = ask(&a, "TELEM");
+    CHECK(o && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    cJSON_Delete(o);
+    a.agent_error = NULL;
+    o = ask(&a, "CHAT hello");
+    e = o ? cJSON_GetObjectItemCaseSensitive(o, "error") : NULL;
+    CHECK(cJSON_IsString(e) && strcmp(e->valuestring, "agent unavailable") == 0);
+    cJSON_Delete(o);
+}
+
 /* --- mock LLM (T-14) --- */
 /* Runs mock_llm on one user message; returns the parsed response (caller deletes) or NULL. */
 static cJSON *mock_ask(const char *role, const char *content)
@@ -1325,6 +1509,11 @@ int main(void)
     RUN(test_errno_name);
     RUN(test_agentd_attack_real);
     RUN(test_keepalive_disarm);
+    RUN(test_llm_conf_defaults);
+    RUN(test_llm_conf_parse);
+    RUN(test_llm_conf_bad);
+    RUN(test_llm_conf_key);
+    RUN(test_agentd_chat_conf);
     RUN(test_mock_llm_rules);
     RUN(test_mock_llm_tool_reply);
     RUN(test_mock_llm_bad_request);

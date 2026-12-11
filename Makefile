@@ -10,6 +10,7 @@ CORE_SRC = target/core/vehicle.c target/core/latency.c target/core/controller.c 
            target/core/events.c target/core/devctl_check.c target/core/mock_llm.c \
            target/third_party/cJSON.c
 CORE_SRC += target/core/manifest.c
+CORE_SRC += target/core/llm_conf.c
 TEST_SRC = target/tests/test_core.c
 SIM_SRC  = target/sim/agsim.c
 HDRS     = $(wildcard include/*.h target/core/*.h target/third_party/*.h)
@@ -68,6 +69,7 @@ $(QB)/safety_ctrl: $(SAFETY_SRC) $(HDRS)
 
 AGENTD_SRC = target/qnx/agentd.c target/core/agentd_core.c target/core/proto_line.c \
              target/core/server.c target/core/events.c target/third_party/cJSON.c
+AGENTD_SRC += target/core/llm_conf.c
 # verify on QNX: -lsocket for the TCP server, -lslog2 for logging
 $(QB)/agentd: $(AGENTD_SRC) $(HDRS)
 	@mkdir -p $(QB)
