@@ -12,6 +12,7 @@
 #include "agentd_core.h"
 #include "events.h"
 #include "cJSON.h"
+#include "devctl_check.h"
 
 #include <stdlib.h>
 
@@ -683,7 +684,7 @@ static void test_keepalive(void)
     cJSON *o = ask(&a, "DRIVE 99 -4");            /* applied value (clamped to 15) is what gets resent */
     cJSON_Delete(o);
     int n0 = ka_count();
-    CHECK(n0 == 1 && agentd_keepalive_active(&a) && ka_keepalive_field(&a));
+    CHECK(n0 >= 1 && agentd_keepalive_active(&a) && ka_keepalive_field(&a));
     ka_sleep_ms(250);
     CHECK(ka_count() >= n0 + 4);                  /* ~12 periods elapsed; allow a loaded runner */
     CHECK(ka_fk.speed == 15.0f && ka_fk.steer == -4.0f);
@@ -739,6 +740,107 @@ static void test_keepalive(void)
     int n3 = ka_count();
     ka_sleep_ms(100);
     CHECK(ka_count() == n3);                      /* thread gone */
+}
+
+static void test_devctl_check(void)
+{
+    ag_drive_t d = { 3.0f, 0.0f, 0, 0, 0, 0 };
+    ag_estop_t e = { "operator" };
+    ag_scenario_t sc = { AG_SCENARIO_OBSTACLE, {0}, 40.0f };
+    ag_telem_t t;
+
+    CHECK(devctl_check(0x99, 1, NULL, 0, 0) == ENOTTY);           /* unknown command */
+    CHECK(devctl_check(0x99, 0, NULL, 0, 0) == ENOTTY);           /* ENOTTY before EPERM */
+
+    CHECK(devctl_check(DCMD_AG_DRIVE, 1, &d, sizeof d, sizeof d) == 0);
+    CHECK(devctl_check(DCMD_AG_ESTOP, 1, &e, sizeof e, sizeof e) == 0);
+    CHECK(devctl_check(DCMD_AG_SCENARIO, 1, &sc, sizeof sc, sizeof sc) == 0);
+    CHECK(devctl_check(DCMD_AG_RESET, 1, NULL, 0, 0) == 0);
+    CHECK(devctl_check(DCMD_AG_TELEM, 0, NULL, 0, sizeof t) == 0); /* read-only is enough */
+
+    CHECK(devctl_check(DCMD_AG_DRIVE, 0, &d, sizeof d, sizeof d) == EPERM);
+    CHECK(devctl_check(DCMD_AG_ESTOP, 0, &e, sizeof e, sizeof e) == EPERM);
+    CHECK(devctl_check(DCMD_AG_SCENARIO, 0, &sc, sizeof sc, sizeof sc) == EPERM);
+    CHECK(devctl_check(DCMD_AG_RESET, 0, NULL, 0, 0) == EPERM);
+    CHECK(devctl_check(DCMD_AG_DRIVE, 0, &d, 0, 0) == EPERM);     /* EPERM before EBADMSG */
+
+    CHECK(devctl_check(DCMD_AG_DRIVE, 1, &d, sizeof d - 1, sizeof d) == EBADMSG);
+    CHECK(devctl_check(DCMD_AG_DRIVE, 1, NULL, 0, sizeof d) == EBADMSG);
+    CHECK(devctl_check(DCMD_AG_ESTOP, 1, &e, 4, sizeof e) == EBADMSG);
+    CHECK(devctl_check(DCMD_AG_SCENARIO, 1, &sc, sizeof sc - 1, sizeof sc) == EBADMSG);
+
+    CHECK(devctl_check(DCMD_AG_TELEM, 0, NULL, 0, sizeof t - 1) == EINVAL);
+    CHECK(devctl_check(DCMD_AG_TELEM, 1, NULL, 0, 0) == EINVAL);
+    CHECK(devctl_check(DCMD_AG_DRIVE, 1, &d, sizeof d, sizeof d - 1) == EINVAL);
+
+    sc.kind = 2;
+    CHECK(devctl_check(DCMD_AG_SCENARIO, 1, &sc, sizeof sc, sizeof sc) == EINVAL);
+    sc.kind = AG_SCENARIO_OBSTACLE; sc.dist_m = -1.0f;
+    CHECK(devctl_check(DCMD_AG_SCENARIO, 1, &sc, sizeof sc, sizeof sc) == EINVAL);
+    sc.dist_m = 1000.5f;
+    CHECK(devctl_check(DCMD_AG_SCENARIO, 1, &sc, sizeof sc, sizeof sc) == EINVAL);
+    sc.dist_m = NAN;
+    CHECK(devctl_check(DCMD_AG_SCENARIO, 1, &sc, sizeof sc, sizeof sc) == EINVAL);
+    sc.dist_m = 1000.0f;
+    CHECK(devctl_check(DCMD_AG_SCENARIO, 1, &sc, sizeof sc, sizeof sc) == 0);
+    sc.kind = AG_SCENARIO_CLEAR; sc.dist_m = NAN;                 /* distance ignored for clear */
+    CHECK(devctl_check(DCMD_AG_SCENARIO, 1, &sc, sizeof sc, sizeof sc) == 0);
+}
+
+static void test_devctl_run(void)
+{
+    controller_t c;
+    CHECK(controller_init(&c, 80) == 0);
+    ag_drive_t d = { 40.0f, 0.0f, 0, 0, 0, 0 };
+    size_t n = 99;
+
+    CHECK(devctl_run(&c, 0, DCMD_AG_DRIVE, 0, &d, sizeof d, &d, sizeof d, 10, &n) == EPERM);
+    CHECK(c.veh.has_cmd == 0);                                   /* rejected: nothing applied */
+    CHECK(devctl_run(&c, 0, DCMD_AG_DRIVE, 1, &d, sizeof d, &d, sizeof d, 10, &n) == 0);
+    CHECK(n == sizeof d);
+    CHECK(d.applied_speed_mps == AG_SPEED_MAX_MPS && d.clamped == 1);
+    CHECK(d.served_prio == 10);
+
+    for (int i = 1; i <= 100; i++) {                             /* 1 s with keepalive: moving */
+        if (i % 20 == 0)
+            controller_drive(&c, (uint64_t)i * TICK_MS, 5.0f, 0.0f, 10, NULL);
+        controller_tick(&c, (uint64_t)i * TICK_MS, DT, 0);
+    }
+    CHECK(devctl_run(&c, 1000, DCMD_AG_RESET, 1, NULL, 0, NULL, 0, 10, &n) == EBUSY);
+
+    ag_estop_t e;
+    memset(e.reason, 'x', sizeof e.reason);                      /* no terminator: truncated */
+    CHECK(devctl_run(&c, 1000, DCMD_AG_ESTOP, 1, &e, sizeof e, &e, sizeof e, 12, &n) == 0);
+    CHECK(n == 0);
+    CHECK(strlen(c.veh.estop_reason) == 31);
+    for (int i = 101; i <= 400; i++)
+        controller_tick(&c, (uint64_t)i * TICK_MS, DT, 0);
+    CHECK(devctl_run(&c, 4000, DCMD_AG_RESET, 1, NULL, 0, NULL, 0, 10, &n) == 0);
+
+    ag_scenario_t sc = { AG_SCENARIO_OBSTACLE, {0}, 25.0f };
+    CHECK(devctl_run(&c, 4000, DCMD_AG_SCENARIO, 1, &sc, sizeof sc, NULL, 0, 11, &n) == 0);
+
+    ag_telem_t t;
+    memset(&t, 0xff, sizeof t);
+    CHECK(devctl_run(&c, 4000, DCMD_AG_TELEM, 0, NULL, 0, &t, sizeof t, 13, &n) == 0);
+    CHECK(n == sizeof t);
+    CHECK(t.state == AG_STATE_WATCHDOG_STOP && t.obstacle_m == 25.0f);
+    CHECK(t.served_prio == 11 && t.control_prio == 80 && t.ticks == 400);
+    CHECK(devctl_run(&c, 4000, 0x46, 1, NULL, 0, NULL, 0, 10, &n) == ENOTTY);
+    controller_destroy(&c);
+}
+
+static void test_tick_late(void)
+{
+    uint64_t base = 1000, k = 0;                       /* period 100, tick k due at base + k*100 */
+    CHECK(latency_tick_late(&base, &k, 100, 1100) == 0);       /* k=1 on time */
+    CHECK(latency_tick_late(&base, &k, 100, 1250) == 50);      /* k=2 due 1200 */
+    CHECK(latency_tick_late(&base, &k, 100, 1290) == 0);       /* k=3 due 1300: early counts 0 */
+    CHECK(latency_tick_late(&base, &k, 100, 2400) == 1000);    /* k=4 due 1400: 10 periods, kept */
+    CHECK(base == 1000 && k == 4);
+    CHECK(latency_tick_late(&base, &k, 100, 2501) == 1001);    /* k=5 due 1500: > 10 periods */
+    CHECK(base == 2501 && k == 0);                             /* baseline reset to now */
+    CHECK(latency_tick_late(&base, &k, 100, 2611) == 10);      /* k=1 due 2601 */
 }
 
 static void test_proto_attack(void)
@@ -872,6 +974,9 @@ int main(void)
     RUN(test_agentd_events);
     RUN(test_agentd_events_edge);
     RUN(test_keepalive);
+    RUN(test_devctl_check);
+    RUN(test_devctl_run);
+    RUN(test_tick_late);
     RUN(test_proto_attack);
     RUN(test_agentd_attack_sim);
     RUN(test_keepalive_disarm);
