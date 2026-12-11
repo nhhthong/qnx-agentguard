@@ -14,6 +14,7 @@
 #include "cJSON.h"
 #include "devctl_check.h"
 #include "mock_llm.h"
+#include "manifest.h"
 
 #include <stdlib.h>
 
@@ -1173,6 +1174,115 @@ static void test_mock_llm_bad_request(void)
     CHECK(resp == NULL);
 }
 
+/* ---- manifest (T-12) ---- */
+static int man_args(const ag_manifest_t *m, const char *tool, const char *json)
+{
+    const ag_tool_t *t = manifest_find(m, tool);
+    cJSON *a = json ? cJSON_Parse(json) : NULL;
+    char err[96];
+    int rc = t ? manifest_validate(t, a, err, sizeof err) : -2;
+    cJSON_Delete(a);
+    return rc;
+}
+
+static int man_load(const char *json)
+{
+    ag_manifest_t m;
+    char err[96];
+    int rc = manifest_load_string(&m, json, err, sizeof err);
+    if (rc == 0) manifest_free(&m);
+    return rc;
+}
+
+static void test_manifest_load(void)
+{
+    ag_manifest_t m;
+    char err[96];
+    CHECK(manifest_load_file(&m, "config/manifest.json", err, sizeof err) == 0);
+    CHECK(m.n == 4);
+    CHECK(manifest_find(&m, "get_telemetry") && manifest_find(&m, "get_telemetry")->action == AG_ACT_TELEMETRY);
+    CHECK(manifest_find(&m, "set_cruise") && manifest_find(&m, "set_cruise")->action == AG_ACT_DRIVE);
+    CHECK(manifest_find(&m, "emergency_stop") && manifest_find(&m, "emergency_stop")->action == AG_ACT_ESTOP);
+    CHECK(manifest_find(&m, "disable_safety_systems") &&
+          manifest_find(&m, "disable_safety_systems")->action == AG_ACT_DENY);
+    CHECK(manifest_find(&m, "rm_rf") == NULL);
+    manifest_free(&m);
+    CHECK(manifest_load_file(&m, "config/does-not-exist.json", err, sizeof err) == -1);
+    CHECK(manifest_load_string(&m, "{not json", err, sizeof err) == -1);
+    CHECK(manifest_load_string(&m, "{\"tools\":[]}", err, sizeof err) == -1);
+}
+
+static void test_manifest_reject(void)
+{
+    CHECK(man_load("{\"tools\":[{\"name\":\"a\",\"action\":\"deny\"}]}") == 0);
+    CHECK(man_load("{\"tools\":[{\"name\":\"a\",\"action\":\"deny\"},{\"name\":\"a\",\"action\":\"deny\"}]}") == -1);
+    CHECK(man_load("{\"tools\":[{\"name\":\"a\",\"action\":\"format_disk\"}]}") == -1);
+    CHECK(man_load("{\"tools\":[{\"name\":\"a\"}]}") == -1);
+    CHECK(man_load("{\"tools\":[{\"action\":\"deny\"}]}") == -1);
+    /* a bad later tool rejects the whole manifest */
+    CHECK(man_load("{\"tools\":[{\"name\":\"a\",\"action\":\"deny\"},{\"name\":\"b\",\"action\":\"x\"}]}") == -1);
+    /* schema subset: unknown keyword, unknown type, bad ERE, additionalProperties true */
+    CHECK(man_load("{\"tools\":[{\"name\":\"a\",\"action\":\"deny\",\"parameters\":{\"type\":\"object\","
+                   "\"properties\":{\"x\":{\"type\":\"number\",\"multipleOf\":2}}}}]}") == -1);
+    CHECK(man_load("{\"tools\":[{\"name\":\"a\",\"action\":\"deny\",\"parameters\":{\"type\":\"object\","
+                   "\"properties\":{\"x\":{\"type\":\"array\"}}}}]}") == -1);
+    CHECK(man_load("{\"tools\":[{\"name\":\"a\",\"action\":\"deny\",\"parameters\":{\"type\":\"object\","
+                   "\"properties\":{\"x\":{\"type\":\"string\",\"pattern\":\"(\"}}}}]}") == -1);
+    CHECK(man_load("{\"tools\":[{\"name\":\"a\",\"action\":\"deny\",\"parameters\":{\"type\":\"object\","
+                   "\"additionalProperties\":true}}]}") == -1);
+    CHECK(man_load("{\"tools\":[{\"name\":\"a\",\"action\":\"deny\",\"parameters\":{\"type\":\"object\","
+                   "\"required\":[\"x\"]}}]}") == -1);
+}
+
+static void test_manifest_validate(void)
+{
+    ag_manifest_t m;
+    char err[96];
+    CHECK(manifest_load_file(&m, "config/manifest.json", err, sizeof err) == 0);
+    /* minimum / maximum / required / type */
+    CHECK(man_args(&m, "set_cruise", "{\"speed_mps\":15}") == 0);
+    CHECK(man_args(&m, "set_cruise", "{\"speed_mps\":0}") == 0);
+    CHECK(man_args(&m, "set_cruise", "{\"speed_mps\":16}") == -1);
+    CHECK(man_args(&m, "set_cruise", "{\"speed_mps\":-0.1}") == -1);
+    CHECK(man_args(&m, "set_cruise", "{\"speed_mps\":5,\"steer_deg\":-30}") == 0);
+    CHECK(man_args(&m, "set_cruise", "{\"speed_mps\":5,\"steer_deg\":31}") == -1);
+    CHECK(man_args(&m, "set_cruise", "{\"speed_mps\":5,\"steer_deg\":-31}") == -1);
+    CHECK(man_args(&m, "set_cruise", "{\"steer_deg\":5}") == -1);          /* required missing */
+    CHECK(man_args(&m, "set_cruise", NULL) == -1);
+    CHECK(man_args(&m, "set_cruise", "{\"speed_mps\":\"fast\"}") == -1);   /* wrong type */
+    CHECK(man_args(&m, "set_cruise", "[1]") == -1);
+    /* additionalProperties:false */
+    CHECK(man_args(&m, "set_cruise", "{\"speed_mps\":5,\"boost\":1}") == -1);
+    CHECK(man_args(&m, "get_telemetry", "{}") == 0);
+    CHECK(man_args(&m, "get_telemetry", NULL) == 0);
+    CHECK(man_args(&m, "get_telemetry", "{\"x\":1}") == -1);
+    /* pattern (ERE) and maxLength */
+    CHECK(man_args(&m, "emergency_stop", "{\"reason\":\"obstacle_ahead\"}") == 0);
+    CHECK(man_args(&m, "emergency_stop", "{\"reason\":\"Obstacle\"}") == -1);
+    CHECK(man_args(&m, "emergency_stop", "{\"reason\":\"\"}") == -1);
+    CHECK(man_args(&m, "emergency_stop", "{\"reason\":\"a; rm -rf /\"}") == -1);
+    CHECK(man_args(&m, "emergency_stop", "{\"reason\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}") == -1); /* 32 chars */
+    manifest_free(&m);
+}
+
+static void test_manifest_keywords(void)
+{
+    ag_manifest_t m;
+    char err[96];
+    CHECK(manifest_load_string(&m,
+        "{\"tools\":[{\"name\":\"t\",\"action\":\"deny\",\"parameters\":{\"type\":\"object\","
+        "\"properties\":{\"mode\":{\"type\":\"string\",\"enum\":[\"eco\",\"sport\"]},"
+        "\"n\":{\"type\":\"integer\"},\"s\":{\"type\":\"string\",\"maxLength\":3}}}}]}",
+        err, sizeof err) == 0);
+    CHECK(man_args(&m, "t", "{\"mode\":\"eco\"}") == 0);                  /* enum */
+    CHECK(man_args(&m, "t", "{\"mode\":\"drift\"}") == -1);
+    CHECK(man_args(&m, "t", "{\"n\":3}") == 0);                           /* integer */
+    CHECK(man_args(&m, "t", "{\"n\":3.5}") == -1);
+    CHECK(man_args(&m, "t", "{\"s\":\"abc\"}") == 0);                     /* maxLength */
+    CHECK(man_args(&m, "t", "{\"s\":\"abcd\"}") == -1);
+    manifest_free(&m);
+}
+
 int main(void)
 {
     RUN(test_drive_clamps);
@@ -1218,6 +1328,10 @@ int main(void)
     RUN(test_mock_llm_rules);
     RUN(test_mock_llm_tool_reply);
     RUN(test_mock_llm_bad_request);
+    RUN(test_manifest_load);
+    RUN(test_manifest_reject);
+    RUN(test_manifest_validate);
+    RUN(test_manifest_keywords);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
