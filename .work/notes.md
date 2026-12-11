@@ -36,3 +36,4 @@ F-2 | 2026-12-11 | fix | T-16 | for I-6: mask_key also masks the JSON-escaped ke
 F-3 | 2026-12-11 | fix | T-16 | for I-7: cJSON_ParseWithOpts(..., 1) in chat_loop; llm_http_chat refuses a body with a NUL (confirmed)
 F-4 | 2026-12-11 | fix | T-16 | for I-8: agentd_chat_clear bumps stop_gen (confirmed)
 N-3 | 2026-12-11 | note | T-16, T-17, gotcha | agentd_core.c now calls llm_http_chat: the qcc agentd link needs llm_http.c, -DAG_HAVE_TLS and -lssl -lcrypto (T-17)
+D-18 | 2026-12-11 | decision | gd3-host-bench, R10.5, AC8 | Bench R3 (RR 10 vs FIFO 80) removed from the spec, README, index (M3) and safety_ctrl (`-r`); bench results describe safety_ctrl's own tick lateness and misses, never QNX performance :: the owner decided after QNX staff said on the Devpost forum that the license excludes performance evaluations or comparisons of QNX-provided software; own-software measurements are fine. Rejected: keep R3 as a control run.

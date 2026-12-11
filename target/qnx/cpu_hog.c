@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* cpu_hog: CPU load for the latency benchmarks (docs/SPEC.md, bench R2/R3).
+/* cpu_hog: CPU load for the latency benchmarks (docs/SPEC.md, bench R2).
  * Starts N threads at SCHED_FIFO priority P; each spins for B ms then sleeps S ms, forever.
  * Usage: cpu_hog [-n threads] [-p prio] [-b busy_ms] [-s sleep_ms]   (spec run: -n 2 -p 50 -b 45 -s 5) */
 #include <errno.h>
