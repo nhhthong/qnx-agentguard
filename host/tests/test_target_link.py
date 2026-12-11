@@ -158,3 +158,29 @@ def test_deeply_nested_reply_is_link_error():
                 link.telem()
     finally:
         stop()
+
+
+def test_command_after_target_closed_link_goes_on_new_connection():
+    """agentd restarted between two commands: the next DRIVE is sent once, on a new connection."""
+    srv = socket.create_server(("127.0.0.1", 0))
+    seen = []
+
+    def run():
+        for n in range(2):
+            c, _ = srv.accept()
+            f = c.makefile("rb")
+            seen.append((n, f.readline().decode().strip()))
+            c.sendall(b'{"ok":true}\n')
+            f.close()
+            c.close()            # the first connection closes right after its reply
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    try:
+        with TargetLink(port=srv.getsockname()[1], timeout=2) as link:
+            assert link.request("ESTOP") == {"ok": True}
+            time.sleep(0.2)
+            assert link.request("DRIVE 5") == {"ok": True}
+        t.join(2)
+        assert seen == [(0, "ESTOP"), (1, "DRIVE 5")]
+    finally:
+        srv.close()
