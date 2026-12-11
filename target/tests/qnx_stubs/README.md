@@ -9,6 +9,7 @@ Declarations only, for `make qnx-check` (`gcc -fsyntax-only -D__QNX__`) on Linux
 
 | Stub | Used by `safety_ctrl.c` for |
 |---|---|
+| `grp.h` | `setgroups` (glibc hides it in strict POSIX mode) |
 | `devctl.h` | `__DIOT`/`__DIOF`/`__DIOTF`/`__DION`, `_DCMD_MISC` (via `include/agentguard_proto.h`), `_DEVCTL_DATA` |
 | `sys/neutrino.h` | `ChannelCreate`, `ConnectAttach`, `MsgReceivePulse`, `MsgReply`, `ClockCycles`, `struct _pulse`, `struct _msg_info` |
 | `sys/netmgr.h` | `ND_LOCAL_NODE` |

@@ -72,6 +72,19 @@ def test_long_line(agsim):
     c.close()
 
 
+def test_line_limit_excludes_crlf(agsim):
+    c = Conn(agsim)
+    c.s.sendall(b"A" * 2048 + b"\r\n")         # 2048 bytes of line plus CR LF: within the limit
+    r = json.loads(c.f.readline())
+    assert r["ok"] is False and "long" not in r["error"]
+    assert c.ask("PING")["ok"] is True          # connection still open
+    c.s.sendall(b"A" * 2049 + b"\r\n")         # one byte over
+    r = json.loads(c.f.readline())
+    assert r["ok"] is False and "long" in r["error"]
+    assert c.f.readline() == b""                # then closed
+    c.close()
+
+
 def test_connection_limit(agsim):
     conns = [Conn(agsim) for _ in range(16)]
     for c in conns:
@@ -148,7 +161,7 @@ def test_drive_unclamped_and_telem(agsim):
 
 def test_bad_commands(agsim):
     c = Conn(agsim)
-    for line in ["DRIVE", "DRIVE abc", "ESTOP Bad", "SCENARIO obstacle 5000", "SCENARIO obstacle",
+    for line in ["DRIVE", "DRIVE abc", "DRIVE nan", "DRIVE 1e999", "ESTOP Bad", "SCENARIO obstacle 5000", "SCENARIO obstacle",
                  "SCENARIO wall 3", "RESET now", "CHAT"]:
         r = c.ask(line)
         assert r["ok"] is False and r["error"], line

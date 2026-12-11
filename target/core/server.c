@@ -101,8 +101,9 @@ static void *conn_main(void *arg)
 {
     conn_t c = *(conn_t *)arg;
     free(arg);
-    char buf[AG_LINE_MAX + 1];
+    char buf[AG_LINE_MAX + 2];   /* the limit counts the line without its CR LF; room for the CR */
     size_t used = 0;
+    int too_long = 0;
 
     for (;;) {
         ssize_t n = recv(c.fd, buf + used, sizeof buf - used, 0);
@@ -112,8 +113,11 @@ static void *conn_main(void *arg)
 
         size_t start = 0;
         int closing = 0;
-        for (size_t i = 0; i < used && !closing; i++) {
+        for (size_t i = 0; i < used && !closing && !too_long; i++) {
             if (buf[i] != '\n') continue;
+            size_t len = i - start;
+            if (len > 0 && buf[i - 1] == '\r') len--;
+            if (len > AG_LINE_MAX) { too_long = 1; break; }
             buf[i] = '\0';
             if (memchr(buf + start, '\0', i - start)) {   /* a C string would drop the rest */
                 closing = send_line(c.fd,
@@ -135,7 +139,7 @@ static void *conn_main(void *arg)
         if (closing) break;
         memmove(buf, buf + start, used - start);
         used -= start;
-        if (used > AG_LINE_MAX) {   /* no newline within the limit */
+        if (too_long || used > AG_LINE_MAX + 1) {   /* over the limit, or no newline within it */
             send_line(c.fd, "{\"ok\":false,\"error\":\"line too long\"}");
             close_after_reply(c.fd, c.slot);
             c.fd = -1;

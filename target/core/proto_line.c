@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "proto_line.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,7 +10,7 @@ static int parse_float(const char *tok, float *out)
 {
     char *end;
     float f = strtof(tok, &end);
-    if (end == tok || *end != '\0') return -1;
+    if (end == tok || *end != '\0' || !isfinite(f)) return -1;   /* nan, inf and overflow are not numbers here */
     *out = f;
     return 0;
 }
@@ -33,11 +34,12 @@ int proto_parse(const char *line, request_t *r, char *err, size_t errlen)
 {
     char buf[AG_LINE_MAX + 1];
     size_t n = strlen(line);
+    if (n > 0 && line[n - 1] == '\r')   /* the limit counts the line without its CR */
+        n--;
     if (n > AG_LINE_MAX)
         return fail(err, errlen, "line too long");
-    memcpy(buf, line, n + 1);
-    if (n > 0 && buf[n - 1] == '\r')
-        buf[--n] = '\0';
+    memcpy(buf, line, n);
+    buf[n] = '\0';
     if (n == 0)
         return fail(err, errlen, "empty request");
 

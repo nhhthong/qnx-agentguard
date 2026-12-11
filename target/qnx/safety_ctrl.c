@@ -5,6 +5,7 @@
  * Usage: safety_ctrl [-p prio] [-r] [-t seconds] [-o file.csv] [-u uid] [-g gid]
  * Built only with qcc; on Linux `make qnx-check` compiles it against declaration stubs. */
 #include <errno.h>
+#include <grp.h>      /* setgroups; verify on QNX */
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -235,6 +236,10 @@ static void drop_privileges(uid_t uid, gid_t gid)
                              PROCMGR_AID_EOL);
     if (rc != 0)
         logf_(SLOG2_WARNING, "warning: procmgr_ability: %s", strerror(rc));
+    /* Root's supplementary groups must not survive the drop. Needs PROCMGR_AID_SETGID (root has it);
+     * verify on QNX: setgroups() header (<grp.h> or <unistd.h>) and that a one-entry list is accepted. */
+    if (setgroups(1, &gid) != 0)
+        logf_(SLOG2_WARNING, "warning: setgroups: %s", strerror(errno));
     if (setgid(gid) != 0)
         logf_(SLOG2_WARNING, "warning: setgid(%ld): %s", (long)gid, strerror(errno));
     if (setuid(uid) != 0)
