@@ -124,8 +124,11 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    static events_t events;
+    events_init(&events);
+    events_add(&events, now_ms(), "start", "agsim");
     agentd_t a = { .be = &sim_backend, .be_ctx = &ctl, .platform = "sim",
-                   .model = mock ? "mock" : NULL, .agent_ready = 0 };
+                   .model = mock ? "mock" : NULL, .agent_ready = 0, .events = &events };
     fprintf(stderr, "agsim: SIMULATOR (not QNX) listening on %s:%d\n", bind_addr, port);
     server_run(bind_addr, port, handle, &a);
     fprintf(stderr, "agsim: listen on %s:%d: %s\n", bind_addr, port, strerror(errno));

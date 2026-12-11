@@ -186,3 +186,20 @@ def test_chat_unavailable(agsim):
     r = c.ask("CHAT drive at 8 m/s")
     c.close()
     assert r["ok"] is False and "agent unavailable" in r["error"]
+
+
+def test_events_start_and_estop(agsim):
+    c = Conn(agsim)
+    assert c.ask("ESTOP test_reason")["ok"]
+    r = c.ask("EVENTS 5")
+    assert r["ok"] is True
+    kinds = [e["kind"] for e in r["events"]]
+    assert kinds[0] == "start" and kinds[-1] == "estop"
+    assert r["events"][-1]["detail"] == "test_reason"
+    assert all(isinstance(e["ms"], (int, float)) for e in r["events"])
+    assert r["events"][0]["ms"] <= r["events"][-1]["ms"]
+    assert len(c.ask("EVENTS")["events"]) >= 2
+    for bad in ["EVENTS 0", "EVENTS 101", "EVENTS x", "EVENTS 1 2"]:
+        assert c.ask(bad)["ok"] is False, bad
+    stop_and_reset(c)
+    c.close()

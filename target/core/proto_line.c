@@ -62,6 +62,18 @@ int proto_parse(const char *line, request_t *r, char *err, size_t errlen)
     if (strcmp(cmd, "PING") == 0 && args == 0) { r->kind = REQ_PING; return 0; }
     if (strcmp(cmd, "TELEM") == 0 && args == 0) { r->kind = REQ_TELEM; return 0; }
     if (strcmp(cmd, "RESET") == 0 && args == 0) { r->kind = REQ_RESET; return 0; }
+    if (strcmp(cmd, "EVENTS") == 0) {
+        if (args > 1) return fail(err, errlen, "too many arguments");
+        long n = 20;
+        if (args) {
+            char *end;
+            n = strtol(tok[1], &end, 10);
+            if (end == tok[1] || *end != '\0') return fail(err, errlen, "bad number");
+            if (n < 1 || n > 100) return fail(err, errlen, "count out of range (1 to 100)");
+        }
+        r->kind = REQ_EVENTS; r->count = (int)n;
+        return 0;
+    }
     if (strcmp(cmd, "DRIVE") == 0) {
         if (args < 1) return fail(err, errlen, "missing argument: DRIVE <v> [steer]");
         if (args > 2) return fail(err, errlen, "too many arguments");

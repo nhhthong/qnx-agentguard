@@ -4,6 +4,7 @@
 #define AG_AGENTD_CORE_H
 
 #include "agentguard_proto.h"
+#include "events.h"
 
 /* How the agent reaches the vehicle. Each returns 0 or an errno value. */
 typedef struct {
@@ -20,6 +21,7 @@ typedef struct {
     const char         *platform;    /* "qnx" or "sim" */
     const char         *model;       /* NULL when no agent is configured */
     int                 agent_ready;
+    events_t           *events;      /* NULL: nothing is recorded and EVENTS returns an empty list */
 } agentd_t;
 
 /* One request line in, one malloc'd JSON reply out (no trailing newline). Never NULL. */
