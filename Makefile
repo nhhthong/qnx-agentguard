@@ -7,7 +7,7 @@ SAN      = -fsanitize=address,undefined -fno-omit-frame-pointer
 
 CORE_SRC = target/core/vehicle.c target/core/latency.c target/core/controller.c \
            target/core/proto_line.c target/core/agentd_core.c target/core/server.c \
-           target/core/events.c target/third_party/cJSON.c
+           target/core/events.c target/core/devctl_check.c target/third_party/cJSON.c
 TEST_SRC = target/tests/test_core.c
 SIM_SRC  = target/sim/agsim.c
 HDRS     = $(wildcard include/*.h target/core/*.h target/third_party/*.h)
@@ -43,17 +43,26 @@ QNX_SRC  = $(wildcard target/qnx/*.c)
 QNX_STUB = target/tests/qnx_stubs
 qnx-check:
 	$(CC) -std=c11 -Wall -Wextra -Werror=implicit-function-declaration -fsyntax-only \
-	    -D__QNX__ -D_POSIX_C_SOURCE=200809L -I$(QNX_STUB) -Iinclude -Itarget/core -Itarget/third_party $(QNX_SRC)
+	    -D__QNX__ -D_POSIX_C_SOURCE=200809L -D_XOPEN_SOURCE=700 -I$(QNX_STUB) -Iinclude -Itarget/core -Itarget/third_party $(QNX_SRC)
 
 # Real QNX build (owner, with QNX SDP 8.0 sourced): make qnx ARCH=x86_64 | aarch64le
 ARCH    ?= x86_64
 QCC      = qcc -Vgcc_nto$(ARCH)
 QB       = build/qnx-$(ARCH)
-qnx: $(QB)/cpu_hog
+qnx: $(QB)/cpu_hog $(QB)/safety_ctrl
 
 $(QB)/cpu_hog: target/qnx/cpu_hog.c
 	@mkdir -p $(QB)
 	$(QCC) -std=c11 -Wall -Wextra -O2 -o $@ $<
+
+# verify on QNX: -D_QNX_SOURCE exposes QNX extensions under -std=c11
+SAFETY_SRC = target/qnx/safety_ctrl.c target/core/vehicle.c target/core/latency.c \
+             target/core/controller.c target/core/proto_line.c target/core/devctl_check.c \
+             target/third_party/cJSON.c
+$(QB)/safety_ctrl: $(SAFETY_SRC) $(HDRS)
+	@mkdir -p $(QB)
+	$(QCC) -std=c11 -Wall -Wextra -O2 -D_QNX_SOURCE -Iinclude -Itarget/core -Itarget/third_party \
+	    -o $@ $(SAFETY_SRC) -lslog2 -lm
 
 clean:
 	rm -rf build

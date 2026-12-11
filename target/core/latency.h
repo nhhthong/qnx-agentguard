@@ -24,5 +24,9 @@ void     latency_add(latency_t *l, uint32_t lateness_us);
 uint32_t latency_percentile(const latency_t *l, double p);
 /* "ticks=<n> p50_us=<> p99_us=<> max_us=<> misses=<>" */
 void     latency_summary(const latency_t *l, char *buf, size_t len);
+/* Lateness of the next periodic tick, which arrived at `now` (any monotonic unit, e.g. CPU cycles).
+ * Tick k is due at *base + k * period; advances *k and returns now - due (0 when early). When the
+ * tick is more than 10 periods late, *base becomes now and *k restarts at 0 (spec "Đo trễ"). */
+uint64_t latency_tick_late(uint64_t *base, uint64_t *k, uint64_t period, uint64_t now);
 
 #endif

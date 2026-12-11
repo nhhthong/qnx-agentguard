@@ -47,3 +47,14 @@ void latency_summary(const latency_t *l, char *buf, size_t len)
              (unsigned long long)l->count, latency_percentile(l, 0.50),
              latency_percentile(l, 0.99), l->max_us, l->misses);
 }
+
+uint64_t latency_tick_late(uint64_t *base, uint64_t *k, uint64_t period, uint64_t now)
+{
+    uint64_t due = *base + ++*k * period;
+    uint64_t late = now > due ? now - due : 0;
+    if (late > 10 * period) {
+        *base = now;
+        *k = 0;
+    }
+    return late;
+}
