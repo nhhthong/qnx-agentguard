@@ -5,7 +5,7 @@
 **Requirements:** R9.1, R9.4, R9.5
 **Blocked by:** T-18, T-20
 **Status:** ready
-**Tracker:** pending (issue not created yet)
+**Tracker:** #55
 **New infrastructure:** none
 **Files:** scripts/setup-host.sh, scripts/setup-cloud.sh, scripts/install-sdp.sh, scripts/build-image.sh, scripts/run-qemu-user.sh, scripts/deploy.sh, scripts/put-key.sh, host/tests/test_scripts.py
 **Proof:** `make test` runs `host/tests/test_scripts.py`: every script passes `bash -n` and prints usage with `-h`; put-key.sh reads the key with echo off and sends it over ssh stdin (never on a command line, in a file on the host or in a log); run-qemu-user.sh forwards only 127.0.0.1:2222 and 127.0.0.1:7777; deploy.sh copies the files the spec lists and ends with demo screen 1 `--no-llm`

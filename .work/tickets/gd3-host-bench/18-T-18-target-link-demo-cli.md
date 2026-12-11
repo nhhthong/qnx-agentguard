@@ -5,7 +5,7 @@
 **Requirements:** R6.1, R6.6, R6.7
 **Blocked by:** None (can start immediately)
 **Status:** ready
-**Tracker:** pending (issue not created yet)
+**Tracker:** #52
 **New infrastructure:** none
 **Files:** host/target_link.py, host/demo_cli.py, host/tests/test_demo_cli.py, host/tests/test_sim.py, Makefile
 **Proof:** `make test` runs `host/tests/test_demo_cli.py`: `demo_cli.py --no-llm` and `--chat` against `agsim -m` on a random port exit 0 with all 3 screens PASS, print the simulator warning and write `output/demo-<time>.json`; target_link tests show no DRIVE/ESTOP/CHAT resent after a dropped link, a newline refused, and `wait_online()` timing a `crash_self` restart

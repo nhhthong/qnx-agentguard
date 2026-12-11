@@ -5,7 +5,7 @@
 **Requirements:** R10.5
 **Blocked by:** T-20, T-21, T-22
 **Status:** ready
-**Tracker:** pending (issue not created yet)
+**Tracker:** #57
 **New infrastructure:** none
 **Files:** scripts/run-bench.sh, scripts/test-target.sh, scripts/test-attacks.sh, host/tests/test_scripts.py
 **Proof:** `make test` runs `host/tests/test_scripts.py`: the 3 scripts pass `bash -n` and print usage with `-h`; test-attacks.sh refuses to run when PING's `platform` is not `qnx` (checked against agsim); run-bench.sh runs R1, R2 through bench.sh and R4 with load_gen, pulls CSVs into `bench/results/<time>/` and calls plot.py

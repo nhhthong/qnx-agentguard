@@ -5,7 +5,7 @@
 **Requirements:** R6.2, R6.3, R6.4, R6.5
 **Blocked by:** T-18
 **Status:** ready
-**Tracker:** pending (issue not created yet)
+**Tracker:** #53
 **New infrastructure:** Starlette + sse-starlette + uvicorn web server on 127.0.0.1:8080 (already in host/requirements.txt)
 **Files:** host/cockpit.py, host/static/cockpit.html, host/tests/test_cockpit.py
 **Proof:** `make test` runs `host/tests/test_cockpit.py` against `agsim -m`: `GET /` serves the page with no external URL, `/api/stream` sends `telem` at about 10 Hz plus `event`/`info`/`offline`, `/api/chat` drives the car, `/api/cmd` accepts the whitelist and returns 400 for anything else (CHAT included), events are deduplicated and a `link` event with the gap in ms follows a `crash_self`

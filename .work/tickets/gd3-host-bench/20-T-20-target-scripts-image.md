@@ -5,7 +5,7 @@
 **Requirements:** R9.3, R9.6, R9.7, R8.5, R0.5
 **Blocked by:** None (can start immediately)
 **Status:** ready
-**Tracker:** pending (issue not created yet)
+**Tracker:** #54
 **New infrastructure:** none
 **Files:** image/target/start.sh, image/target/stop.sh, image/target/bench.sh, image/local/snippets/passwd_file.custom, image/local/snippets/group_file.custom, image/local/snippets/post_start.custom, config/llm.conf.example, policy/README.md, host/tests/test_scripts.py
 **Proof:** `make test` runs `host/tests/test_scripts.py`: every script passes `sh -n`; start.sh starts safety_ctrl at FIFO 80 as 1000:1100 and the agentd supervisor loop with `on -u 1001:1100 -p 10`, adds `-m` when the mock flag file exists; the snippets define ctrl 1000, agent 1001 and agctl 1100 with both users; `config/llm.conf.example` parses with the llm.conf parser and holds no key

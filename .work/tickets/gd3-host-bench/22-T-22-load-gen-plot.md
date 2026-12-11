@@ -5,7 +5,7 @@
 **Requirements:** R6.8, R10.6
 **Blocked by:** T-18
 **Status:** ready
-**Tracker:** pending (issue not created yet)
+**Tracker:** #56
 **New infrastructure:** none (matplotlib already in host/requirements.txt)
 **Files:** host/load_gen.py, bench/plot.py, host/tests/test_bench.py, host/tests/fixtures/
 **Proof:** `make test` runs `host/tests/test_bench.py`: `load_gen.py` against `agsim -m` reaches close to its target rate alternating `DRIVE 5` and `TELEM` and prints the achieved rate and RTT p50/p99; `plot.py` on a small fixture CSV set writes `results.md` (p50, p99, max, misses and % per run) and `lateness.png` (CDF, log axis, 2 ms deadline line), with the numbers taken from the CSVs
