@@ -9,6 +9,7 @@ import re
 import signal
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 from conftest import free_port
@@ -231,3 +232,289 @@ def test_llm_conf_example_parses(tmp_path):
     assert "api_key_file = /data/agentguard/llm.key" in text
     assert not re.search(r"^\s*api_key\s*=", text, re.M)        # the key lives in its own file
     assert not re.search(r"sk-[A-Za-z0-9]{8}|Bearer\s+\S", text)     # check-secrets' patterns
+
+
+# --- Host scripts (T-21) -------------------------------------------------------------------------
+# They run in a copy of the repository with stand-ins for the tools they call (ssh, scp, make,
+# qemu, mkqnximage, qcc, sudo, pip ...). Each stand-in records its arguments in $CALLS/<name>, one
+# call per line, and ssh also records its stdin, which is what the target would have received.
+HOST_SCRIPTS = ("setup-host.sh", "setup-cloud.sh", "install-sdp.sh", "build-image.sh",
+                "run-qemu-user.sh", "deploy.sh", "put-key.sh")
+HOST_QNX = re.compile(r"(^|[\s;(&|\"])(mkqnximage|qcc|slay|chown|source)\s")
+RECORD = 'n=$(basename "$0"); echo "$*" >>"$CALLS/$n"; echo "$n $*" >>"$CALLS/all"\n'
+HOST_FAKES = {
+    # ssh: the target's answers. "test -f" says whether llm.conf exists there (FAKE_CONF=1).
+    "ssh": RECORD + 'cat >>"$CALLS/ssh.stdin" 2>/dev/null </dev/stdin || true\n'
+           '[ -n "$FAKE_SSH_FAIL" ] && exit 255\n'
+           'case "$*" in *"$FAKE_SSH_FAIL_ON"*) [ -n "$FAKE_SSH_FAIL_ON" ] && exit "${FAKE_SSH_RC:-255}";; esac\n'
+           'case "$*" in *"test -f"*) [ -n "$FAKE_CONF" ]; exit;; esac; exit 0\n',
+    "scp": RECORD + '[ -z "$FAKE_SCP_FAIL" ] || exit 1\n',
+    "make": RECORD,
+    "qemu-system-x86_64": RECORD,
+    "mkqnximage": RECORD + 'pwd >>"$CALLS/mkqnximage.cwd"\n',
+    # qcc fails for the arch named in FAKE_QCC_BAD
+    "qcc": RECORD + 'case "$*" in *"$FAKE_QCC_BAD"*) [ -n "$FAKE_QCC_BAD" ] && { echo "no such target" >&2; exit 1; };; esac\n'
+           'for a; do case "$prev" in -o) : >"$a";; esac; prev=$a; done; exit 0\n',
+    "sudo": RECORD,
+    "pip": RECORD,
+    "ssh-keygen": RECORD + 'for a; do case "$prev" in -f) : >"$a"; : >"$a.pub";; esac; prev=$a; done\n',
+    # python3 -m venv .venv makes a venv whose pip is the pip stand-in
+    "python3": RECORD + 'if [ "$1 $2" = "-m venv" ]; then mkdir -p "$3/bin"; ln -sf "$(command -v pip)" "$3/bin/pip"; fi\n',
+    "demo-python": RECORD,
+}
+
+
+@pytest.fixture
+def repo(tmp_path):
+    """A copy of the files the host scripts use, a fake HOME and the stand-ins on PATH."""
+    r = tmp_path / "repo"
+    for d in ("scripts", "config", "image/target", "image/local/snippets", "host", "build/qnx-x86_64"):
+        (r / d).mkdir(parents=True)
+    for name in HOST_SCRIPTS:
+        dst = r / "scripts" / name
+        dst.write_text(open(os.path.join(ROOT, "scripts", name)).read())
+        dst.chmod(0o755)
+    for rel in ("config/manifest.json", "config/llm.conf.example", "image/target/start.sh",
+                "image/target/stop.sh", "image/target/bench.sh", "image/local/snippets/post_start.custom"):
+        (r / rel).write_text(open(os.path.join(ROOT, rel)).read())
+    for b in ("safety_ctrl", "agentd", "cpu_hog"):
+        (r / "build/qnx-x86_64" / b).write_text("binary")
+    home, fake, rec = tmp_path / "home", tmp_path / "fakebin", tmp_path / "calls"
+    for d in (home / ".ssh", fake, rec):
+        d.mkdir(parents=True)
+    for name, body in HOST_FAKES.items():
+        write_exec(fake / name, body)
+    ca = tmp_path / "ca.crt"
+    ca.write_text("CA")
+    env = {"PATH": "%s:/usr/bin:/bin" % fake, "HOME": str(home), "CALLS": str(rec),
+           "CA_BUNDLE": str(ca), "PYTHON": str(fake / "demo-python")}
+    return r, env, rec
+
+
+def host_run(repo, name, *args, env=None, stdin=""):
+    r, base, _ = repo
+    return subprocess.run(["bash", str(r / "scripts" / name), *args], env=dict(base, **(env or {})),
+                          input=stdin, capture_output=True, text=True, timeout=20, cwd="/")
+
+
+def recorded(rec, name):
+    p = rec / name
+    return p.read_text().splitlines() if p.exists() else []
+
+
+@pytest.mark.parametrize("name", HOST_SCRIPTS)
+def test_host_script_syntax_and_usage(repo, name):
+    path = os.path.join(ROOT, "scripts", name)
+    assert subprocess.run(["bash", "-n", path], capture_output=True).returncode == 0
+    assert open(path).readline().startswith("#!") and "SPDX-License-Identifier: MIT" in open(path).read()
+    p = host_run(repo, name, "-h")
+    assert p.returncode == 0 and "usage: scripts/%s" % name in p.stdout, p.stdout + p.stderr
+    assert not os.listdir(repo[2])                    # -h runs nothing
+
+
+@pytest.mark.parametrize("name", HOST_SCRIPTS)
+def test_host_qnx_commands_carry_verify_tag(name):
+    lines = open(os.path.join(ROOT, "scripts", name)).read().splitlines()
+    for i, line in enumerate(lines):
+        code = line.split("#", 1)[0]
+        if HOST_QNX.search(code) and not re.search(r"\becho |command -v|^\s*printf", code):
+            near = "\n".join(lines[max(0, i - 2):i + 1])
+            assert "verify on QNX" in near, "%s:%d: %s" % (name, i + 1, line)
+
+
+SECRET = "sk" + "-test0123456789abcdefSECRET"   # split: check-secrets scans this file
+
+
+def test_put_key_sends_key_on_stdin_only(repo):
+    r, _, rec = repo
+    p = host_run(repo, "put-key.sh", stdin=SECRET + "\n")
+    assert p.returncode == 0, p.stderr
+    assert recorded(rec, "ssh.stdin") == [SECRET]                  # the target got it on stdin
+    argv = (rec / "ssh").read_text()
+    assert SECRET not in argv and SECRET not in p.stdout + p.stderr
+    for part in ("-p 2222 root@127.0.0.1", "UserKnownHostsFile=output/known_hosts", "umask 077",
+                 "chown 1001:1100 /data/agentguard/llm.key.tmp", "chmod 0400 /data/agentguard/llm.key.tmp",
+                 "mv -f /data/agentguard/llm.key.tmp /data/agentguard/llm.key", "slay agentd"):
+        assert part in argv, part
+    assert argv.index("chmod 0400") < argv.index("mv -f")      # never readable under its final name
+    for dirpath, _, files in os.walk(r):                       # no host file holds the key
+        for f in files:
+            assert SECRET not in open(os.path.join(dirpath, f), errors="replace").read(), f
+    text = open(os.path.join(ROOT, "scripts", "put-key.sh")).read()
+    assert "read -rs" in text and "set -x" not in text and "ssh -T -o BatchMode=yes" in text
+    # a failed chown, chmod or mv on the target leaves no copy of the key behind
+    assert "rm -f /data/agentguard/llm.key.tmp && umask 077" in argv
+    assert "|| { rm -f /data/agentguard/llm.key.tmp; exit 1; }" in argv
+
+
+def test_put_key_under_xtrace_hides_key(repo):
+    r, base, rec = repo
+    p = subprocess.run(["bash", "-x", str(r / "scripts/put-key.sh")], env=base, input=SECRET + "\n",
+                       capture_output=True, text=True, timeout=20)
+    assert p.returncode == 0 and SECRET not in p.stdout + p.stderr
+    assert recorded(rec, "ssh.stdin") == [SECRET]
+
+
+@pytest.mark.parametrize("key", ["", "two words", "sk-abc\r", "sk-\u00e9abc", "sk-\x01abc", "k" * 511])
+def test_put_key_refuses_bad_key(repo, key):
+    p = host_run(repo, "put-key.sh", stdin=key + "\n")
+    assert p.returncode == 1 and "nothing sent" in p.stderr and recorded(repo[2], "ssh") == []
+    assert not key.strip() or key not in p.stdout + p.stderr
+
+
+def test_put_key_takes_longest_key(repo):
+    p = host_run(repo, "put-key.sh", stdin="k" * 510 + "\n")
+    assert p.returncode == 0 and recorded(repo[2], "ssh.stdin") == ["k" * 510]
+
+
+def test_put_key_reports_ssh_failure(repo):
+    p = host_run(repo, "put-key.sh", stdin=SECRET + "\n", env={"FAKE_SSH_FAIL": "1"})
+    assert p.returncode == 1 and "not stored" in p.stderr and SECRET not in p.stdout + p.stderr
+
+
+def qemu_image(repo):
+    out = repo[0] / "output/image/output"
+    out.mkdir(parents=True)
+    (out / "ifs.bin").write_text("ifs")
+    (out / "disk-qemu.vmdk").write_text("disk")
+
+
+@pytest.mark.parametrize("nic", [None, "e1000"])
+def test_run_qemu_forwards_localhost_only(repo, nic):
+    qemu_image(repo)
+    p = host_run(repo, "run-qemu-user.sh", env={"QEMU_NIC": nic} if nic else None)
+    assert p.returncode == 0, p.stderr
+    (argv,) = recorded(repo[2], "qemu-system-x86_64")
+    assert "-smp 2 -m 1G" in argv
+    fwd = re.findall(r"hostfwd=([^,\s]+)", argv)
+    assert fwd == ["tcp:127.0.0.1:2222-:22", "tcp:127.0.0.1:7777-:7777"]
+    assert "-netdev user," in argv and "-device %s,netdev=net0" % (nic or "virtio-net-pci") in argv
+
+
+def test_run_qemu_needs_image(repo):
+    p = host_run(repo, "run-qemu-user.sh")
+    assert p.returncode == 1 and "build-image.sh" in p.stderr and recorded(repo[2], "qemu-system-x86_64") == []
+
+
+@pytest.mark.parametrize("conf", ["host", "target", "none"])
+def test_deploy(repo, conf):
+    r, _, rec = repo
+    if conf == "host":
+        (r / "config/llm.conf").write_text("model = mock\n")
+    p = host_run(repo, "deploy.sh", env={"FAKE_CONF": "1"} if conf == "target" else None)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert recorded(rec, "make") == ["qnx ARCH=x86_64"]
+    ssh = recorded(rec, "ssh")
+    assert all("-p 2222 root@127.0.0.1" in s and "UserKnownHostsFile=output/known_hosts" in s
+               and "StrictHostKeyChecking=accept-new" in s for s in ssh)
+    assert "/data/agentguard/stop.sh" in ssh[0] and ssh[-1].endswith("/data/agentguard/start.sh")
+    scp = recorded(rec, "scp")
+    dest = "root@127.0.0.1:/data/agentguard/"
+    assert scp[0].endswith("build/qnx-x86_64/safety_ctrl build/qnx-x86_64/agentd build/qnx-x86_64/cpu_hog %sbin/" % dest)
+    assert scp[1].endswith("config/manifest.json image/target/start.sh image/target/stop.sh "
+                           "image/target/bench.sh %s" % dest)
+    assert scp[2].endswith("ca.crt %sca-bundle.crt" % dest)
+    conf_copy = [s for s in scp if s.endswith("llm.conf")]
+    want = {"host": ["config/llm.conf"], "target": [], "none": ["config/llm.conf.example"]}[conf]
+    assert [s.split()[-2] for s in conf_copy] == want
+    assert recorded(rec, "demo-python")[-1] == "host/demo_cli.py --act 1 --no-llm"
+    assert "wait_online(timeout=10)" in recorded(rec, "demo-python")[0]   # waits for agentd first
+    order = [l.split()[0] + (" start" if l.endswith("start.sh") else "") for l in recorded(rec, "all")]
+    assert order[0] == "make" and order[1] == "ssh" and order[2] == "scp"   # stop before any copy
+    assert order[-3:] == ["ssh start", "demo-python", "demo-python"]       # start, wait, screen 1
+    assert ("chmod 0755 /data/agentguard/bin/* /data/agentguard/start.sh /data/agentguard/stop.sh "
+            "/data/agentguard/bench.sh && chmod 0644 /data/agentguard/manifest.json "
+            "/data/agentguard/llm.conf /data/agentguard/ca-bundle.crt") in ssh[-1]
+    assert "BatchMode=yes" in ssh[0]
+    assert "/data/agentguard/stop.sh || exit 1" in ssh[0]
+
+
+def test_deploy_stop_failure_copies_nothing(repo):
+    p = host_run(repo, "deploy.sh", env={"FAKE_SSH_FAIL_ON": "stop.sh", "FAKE_SSH_RC": "1"})
+    assert p.returncode == 1 and "could not stop the target" in p.stderr
+    assert recorded(repo[2], "scp") == [] and recorded(repo[2], "demo-python") == []
+
+
+@pytest.mark.parametrize("fail", ["scp", "conf-check"])
+def test_deploy_failure_after_stop_says_target_stopped(repo, fail):
+    env = {"FAKE_SCP_FAIL": "1"} if fail == "scp" else {"FAKE_SSH_FAIL_ON": "test -f"}
+    p = host_run(repo, "deploy.sh", env=env)
+    assert p.returncode != 0 and "the target is stopped" in p.stderr
+    assert not any(l.endswith("start.sh") for l in recorded(repo[2], "ssh"))
+    assert not any(l.endswith("llm.conf") for l in recorded(repo[2], "scp"))   # no example on ssh error
+
+
+def test_deploy_stops_when_build_fails(repo):
+    write_exec(Path(repo[1]["PATH"].split(":")[0]) / "make", RECORD + "exit 2\n")
+    p = host_run(repo, "deploy.sh")
+    assert p.returncode != 0 and recorded(repo[2], "ssh") == [] and recorded(repo[2], "demo-python") == []
+
+
+def test_build_image(repo):
+    r, env, rec = repo
+    home = Path(env["HOME"])
+    (home / ".ssh/id_ed25519.pub").write_text("ssh-ed25519 AAAA test")
+    (r / "output").mkdir()
+    (r / "output/known_hosts").write_text("old")
+    p = host_run(repo, "build-image.sh")
+    assert p.returncode == 0, p.stderr
+    assert recorded(rec, "mkqnximage") == [
+        "--type=qemu --arch=x86_64 --hostname=agentguard --ssh-ident=%s/.ssh/id_ed25519.pub --secpol=open --build" % home]
+    assert recorded(rec, "mkqnximage.cwd") == [str(r / "output/image")]
+    assert (r / "output/image/local/snippets/post_start.custom").exists()
+    assert not (r / "output/known_hosts").exists()
+
+
+def test_build_image_sources_sdp(repo, tmp_path):
+    r, env, rec = repo
+    (Path(env["HOME"]) / ".ssh/id_ed25519.pub").write_text("ssh-ed25519 AAAA test")
+    sdp = tmp_path / "sdp"
+    sdp.mkdir()
+    (sdp / "qnxsdp-env.sh").write_text('QNX_HOST=%s; echo sourced >>"$CALLS/sdp"\n' % sdp)
+    p = host_run(repo, "build-image.sh", env={"QNX_SDP": str(sdp)})
+    assert p.returncode == 0 and recorded(rec, "sdp") == ["sourced"] and len(recorded(rec, "mkqnximage")) == 1
+
+
+def test_build_image_needs_ssh_key(repo):
+    p = host_run(repo, "build-image.sh")
+    assert p.returncode == 1 and "setup-host.sh" in p.stderr and recorded(repo[2], "mkqnximage") == []
+
+
+@pytest.mark.parametrize("bad", ["", "aarch64le"])
+def test_install_sdp_checks_both_archs(repo, bad):
+    p = host_run(repo, "install-sdp.sh", env={"QNX_HOST": "/opt/qnx", "FAKE_QCC_BAD": bad})
+    qcc = recorded(repo[2], "qcc")
+    assert [c.split()[0] for c in qcc] == ["-Vgcc_ntox86_64", "-Vgcc_ntoaarch64le"]
+    assert recorded(repo[2], "mkqnximage") == ["--help"]
+    if bad:
+        assert p.returncode == 1 and "qcc aarch64le: FAILED" in p.stdout and "no such target" in p.stdout
+    else:
+        assert p.returncode == 0 and "SDP ready" in p.stdout, p.stdout + p.stderr
+
+
+def test_install_sdp_without_sdp(repo):
+    p = host_run(repo, "install-sdp.sh", env={"QNX_SDP": "/nonexistent"})
+    assert p.returncode == 1 and "install the SDP first" in p.stderr and recorded(repo[2], "qcc") == []
+
+
+def test_setup_cloud(repo):
+    p = host_run(repo, "setup-cloud.sh")
+    assert p.returncode == 0, p.stderr
+    assert recorded(repo[2], "sudo") == ["apt-get update", "apt-get install -y build-essential libssl-dev openssl"]
+    assert recorded(repo[2], "pip") == ["install -r host/requirements.txt"]
+
+
+@pytest.mark.parametrize("has_key", [False, True])
+def test_setup_host(repo, has_key):
+    r, env, rec = repo
+    if has_key:
+        (Path(env["HOME"]) / ".ssh/id_ed25519").write_text("key")
+    p = host_run(repo, "setup-host.sh")
+    assert p.returncode == 0, p.stderr
+    sudo = recorded(rec, "sudo")
+    assert sudo[0] == "apt-get update" and "qemu-system-x86" in sudo[1] and "python3-venv" in sudo[1]
+    assert recorded(rec, "python3") == ["-m venv .venv"] and recorded(rec, "pip") == ["install -r host/requirements.txt"]
+    keygen = recorded(rec, "ssh-keygen")
+    assert keygen == ([] if has_key else ['-t ed25519 -N  -C agentguard-qemu -f %s/.ssh/id_ed25519' % env["HOME"]])
+    if not os.access("/dev/kvm", os.W_OK):
+        assert "/dev/kvm is missing" in p.stdout
