@@ -4,9 +4,12 @@
 One request is one ASCII line of at most 2048 bytes; one reply is one JSON line. After a lost link
 the client reconnects on the next request. Only PING, TELEM and EVENTS are ever sent again: a
 command with an effect (DRIVE, ESTOP, SCENARIO, RESET, ATTACK, CHAT) whose reply was lost raises
-LinkError instead, because the target may already have acted on it.
+LinkError instead, because the target may already have acted on it. A link the target has already
+closed is noticed before sending, so the first command after an agentd restart goes out on a
+new connection.
 """
 import json
+import select
 import socket
 import time
 
@@ -67,6 +70,8 @@ class TargetLink:
         if len(data) > MAX_LINE:
             raise ValueError("request longer than %d bytes" % MAX_LINE)
         verb = line.split(" ", 1)[0]
+        if self._sock is not None and select.select([self._sock], [], [], 0)[0]:
+            self.close()   # the target closed the link (e.g. agentd restarted) or sent unasked bytes
         for attempt in (1, 2):
             if self._sock is None:
                 self._connect()

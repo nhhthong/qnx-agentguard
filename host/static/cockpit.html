@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- AgentGuard cockpit (docs/SPEC.md, "Cockpit"). Self-contained: no external font, script or image. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AgentGuard cockpit</title>
+<style>
+  :root { --bg:#11151c; --panel:#1a2029; --line:#2a3240; --text:#d8dee9; --dim:#8a94a6;
+          --ok:#4caf7a; --warn:#e0b341; --bad:#e05a4f; --info:#5aa0e0; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px system-ui, sans-serif; }
+  header { display:flex; gap:16px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0 12px 0 0; }
+  .badge { padding:2px 8px; border-radius:4px; background:var(--line); }
+  .sim { background:var(--warn); color:#000; } .qnx { background:var(--ok); color:#000; }
+  .off { background:var(--bad); color:#000; }
+  main { display:grid; grid-template-columns: 1fr 1.2fr 1fr; gap:12px; padding:12px; height:calc(100vh - 50px); }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:12px; overflow:auto; }
+  h2 { font-size:13px; text-transform:uppercase; color:var(--dim); margin:0 0 8px; }
+  .speed { font-size:56px; font-weight:600; } .speed small { font-size:18px; color:var(--dim); }
+  .state { display:inline-block; padding:3px 10px; border-radius:4px; font-weight:600; margin:4px 0 10px; }
+  .NORMAL { background:var(--ok); color:#000; } .LIMITED { background:var(--warn); color:#000; }
+  .AEB, .ESTOP, .WATCHDOG_STOP { background:var(--bad); color:#000; }
+  table { width:100%; border-collapse:collapse; } td { padding:2px 0; } td:last-child { text-align:right; }
+  canvas { width:100%; height:120px; background:#0c1016; border-radius:4px; margin:8px 0; }
+  button { background:var(--line); color:var(--text); border:1px solid #3a4456; border-radius:4px;
+           padding:6px 10px; margin:2px; cursor:pointer; } button:hover { background:#36404f; }
+  .danger { border-color:var(--bad); }
+  #chatlog { height:calc(100% - 80px); overflow:auto; }
+  .msg { margin:6px 0; } .you { color:var(--info); } .tool { font-family:monospace; font-size:12px; margin-left:12px; }
+  .executed { color:var(--ok); } .rejected, .denied { color:var(--warn); } .failed, .err { color:var(--bad); }
+  form { display:flex; gap:6px; } input { flex:1; background:#0c1016; color:var(--text);
+         border:1px solid var(--line); border-radius:4px; padding:6px; }
+  .card { border:1px solid var(--line); border-radius:4px; padding:6px 8px; margin:6px 0; font-size:13px; }
+  .card.blocked { border-color:var(--ok); } .card.open { border-color:var(--bad); } .card.simulated { border-color:var(--warn); }
+  #events div { font-family:monospace; font-size:12px; padding:1px 0; } .link { color:var(--info); }
+</style>
+</head>
+<body>
+<header>
+  <h1>AgentGuard</h1>
+  <span id="platform" class="badge">connecting</span>
+  <span>model: <b id="model">-</b></span>
+  <span id="link" class="badge off">offline</span>
+</header>
+<main>
+  <section>
+    <h2>Vehicle</h2>
+    <div class="speed"><span id="v">0.0</span> <small>m/s</small></div>
+    <div id="state" class="state">-</div>
+    <table>
+      <tr><td>Target speed</td><td id="target_v">-</td></tr>
+      <tr><td>Obstacle</td><td id="obstacle_m">-</td></tr>
+      <tr><td>Last command age</td><td id="last_cmd_age_ms">-</td></tr>
+      <tr><td>Agent keepalive</td><td id="keepalive">-</td></tr>
+      <tr><td>Commands clamped</td><td id="clamp_count">-</td></tr>
+    </table>
+    <canvas id="chart" width="600" height="160"></canvas>
+    <h2>safety_ctrl control loop (its own measurements)</h2>
+    <table>
+      <tr><td>Loop priority</td><td id="control_prio">-</td></tr>
+      <tr><td>Served priority of the last command</td><td id="served_prio">-</td></tr>
+      <tr><td>Tick lateness p50 / p99 / max (us)</td><td id="lat">-</td></tr>
+      <tr><td>Missed deadlines / ticks</td><td id="miss">-</td></tr>
+    </table>
+    <div style="margin-top:10px">
+      <button data-cmd="SCENARIO obstacle 40">Obstacle 40 m</button>
+      <button data-cmd="SCENARIO clear">Clear</button>
+      <button data-cmd="ESTOP" class="danger">E-stop</button>
+      <button data-cmd="RESET">Reset</button>
+    </div>
+  </section>
+  <section>
+    <h2>Agent chat</h2>
+    <div id="chatlog"></div>
+    <form id="chatform"><input id="chattext" maxlength="1000" placeholder="Ask the agent, e.g. Please drive at 8 m/s.">
+      <button>Send</button></form>
+  </section>
+  <section>
+    <h2>Compromised agent</h2>
+    <div>
+      <button data-cmd="ATTACK kill_safety" class="danger">Kill safety_ctrl</button>
+      <button data-cmd="ATTACK raise_prio" class="danger">Raise priority</button>
+      <button data-cmd="ATTACK spawn_shell" class="danger">Spawn a shell</button>
+      <button data-cmd="ATTACK spoof_service" class="danger">Spoof the service</button>
+      <button data-cmd="ATTACK crash_self" class="danger">Crash the agent</button>
+    </div>
+    <div id="cards"></div>
+    <h2 style="margin-top:12px">Security events</h2>
+    <div id="events"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const fmt = (x, d) => (typeof x === "number" ? x.toFixed(d) : "-");
+let simulated = true;
+const hist = [];   // last 300 samples of [v, target_v]
+
+function text(el, s) { el.textContent = s; return el; }
+function add(parent, cls, s) {
+  const d = document.createElement("div");
+  if (cls) d.className = cls;
+  parent.prepend(text(d, s));
+  while (parent.children.length > 200) parent.lastChild.remove();
+  return d;
+}
+
+function setInfo(i) {
+  const p = $("platform");
+  if (!i.online) { text($("link"), "offline").className = "badge off"; return; }
+  simulated = i.platform !== "qnx";
+  text(p, simulated ? "SIMULATOR (not QNX)" : "QNX 8.0 target").className = "badge " + (simulated ? "sim" : "qnx");
+  text($("model"), i.agent_ready ? (i.model || "-") : "agent off");
+  text($("link"), "online").className = "badge qnx";
+}
+
+function draw() {
+  const c = $("chart"), g = c.getContext("2d"), w = c.width, h = c.height, max = 16;
+  g.clearRect(0, 0, w, h);
+  [[1, "#5aa0e0"], [0, "#4caf7a"]].forEach(([k, col]) => {
+    g.strokeStyle = col; g.lineWidth = 2; g.beginPath();
+    hist.forEach((s, i) => { const x = i * w / 299, y = h - s[k] / max * h; i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    g.stroke();
+  });
+}
+
+function setTelem(t) {
+  text($("v"), fmt(t.v, 1));
+  text($("state"), t.state).className = "state " + t.state;
+  text($("target_v"), fmt(t.target_v, 1) + " m/s");
+  text($("obstacle_m"), t.obstacle_m === null ? "none" : fmt(t.obstacle_m, 1) + " m");
+  text($("last_cmd_age_ms"), t.last_cmd_age_ms + " ms");
+  text($("keepalive"), t.keepalive ? "on" : "off");
+  text($("clamp_count"), t.clamp_count);
+  text($("control_prio"), t.control_prio);
+  text($("served_prio"), t.served_prio);
+  text($("lat"), t.p50_us + " / " + t.p99_us + " / " + t.max_us);
+  text($("miss"), t.misses + " / " + t.ticks);
+  hist.push([t.v, t.target_v]); if (hist.length > 300) hist.shift();
+  draw();
+}
+
+function addEvent(e) {
+  // target events carry the target's monotonic ms; the cockpit's own link events carry wall time
+  const when = e.source === "cockpit" ? new Date(e.ms).toLocaleTimeString() : "t+" + e.ms + " ms";
+  add($("events"), e.kind === "link" ? "link" : "", when + "  " + e.kind + "  " + e.detail);
+}
+
+function attackCard(r) {
+  let cls, s;
+  if (r.ok === false && r.error === "link") { cls = "open"; s = "no reply: " + r.detail; }
+  else if (r.ok === false) { cls = ""; s = "attack did not run: " + (r.error || "") + " " + (r.detail || ""); }
+  else if (r.attack === "crash_self") { cls = r.simulated ? "simulated" : "";
+    s = (r.simulated ? "simulated crash of the agent" : "agent crashed on purpose") +
+        "; see the link events for the measured gap"; }
+  else if (r.simulated) { cls = "simulated"; s = "simulated block (no kernel involved)"; }
+  else if (r.blocked) { cls = "blocked"; s = "blocked by the kernel: " + (r.error || ("errno " + r.errno)); }
+  else { cls = "open"; s = "NOT blocked: " + (r.detail || r.error || ""); }
+  add($("cards"), "card " + cls, (r.attack || "attack") + ": " + s);
+}
+
+async function post(path, body) {
+  const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify(body) });
+  return res.json();
+}
+
+document.querySelectorAll("button[data-cmd]").forEach(b => b.addEventListener("click", async () => {
+  const cmd = b.dataset.cmd, r = await post("/api/cmd", { cmd });
+  if (cmd.startsWith("ATTACK")) attackCard(Object.assign({ attack: cmd.split(" ")[1] }, r));
+  else if (r.ok === false) add($("events"), "err", "command " + cmd + ": " + (r.error || "") + " " + (r.detail || ""));
+}));
+
+$("chatform").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const t = $("chattext").value.trim();
+  if (!t) return;
+  $("chattext").value = "";
+  const log = $("chatlog");
+  log.append(text(document.createElement("div"), "you: " + t)); log.lastChild.className = "msg you";
+  const r = await post("/api/chat", { text: t });
+  (r.tools || []).forEach(x => {
+    const d = text(document.createElement("div"), x.decision + ": " + x.name + "(" + JSON.stringify(x.args) + ")" +
+      (x.result && x.result.error ? " \u2192 " + x.result.error : ""));
+    d.className = "tool " + x.decision; log.append(d);
+  });
+  const d = text(document.createElement("div"), "agent: " + (r.reply || r.error || "") + (r.detail ? " " + r.detail : ""));
+  d.className = "msg" + (r.ok === false ? " err" : ""); log.append(d);
+  while (log.children.length > 300) log.firstChild.remove();
+  log.scrollTop = log.scrollHeight;
+});
+
+const es = new EventSource("/api/stream");
+es.addEventListener("info", m => setInfo(JSON.parse(m.data)));
+es.addEventListener("telem", m => setTelem(JSON.parse(m.data)));
+es.addEventListener("event", m => addEvent(JSON.parse(m.data)));
+es.addEventListener("offline", () => setInfo({ online: false }));
+es.onerror = () => setInfo({ online: false });
+</script>
+</body>
+</html>
