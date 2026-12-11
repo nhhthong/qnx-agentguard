@@ -1107,6 +1107,21 @@ static int parse_str(const char *raw, int eof, int *status, char **body, size_t 
     return llm_http_parse(raw, strlen(raw), eof, status, body, n);
 }
 
+/* review (adversary T-11): extra_headers must be whole header lines; refused before any connect */
+static void test_llm_headers(void)
+{
+    llm_http_cfg_t cfg = { .base_url = "http://127.0.0.1:1", .tls = 0, .timeout_s = 1 };
+    static const char *const bad[] = {
+        "X: a\r\n\r\nPOST /smuggled HTTP/1.1\r\nHost: x\r\nY: ", "X: a", "X: a\nY: b\r\n", "X: a\rY: b\r\n",
+        "\r\nX: a\r\n", "X: a\r\n\r\n" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        llm_http_resp_t r;
+        memset(&r, 0, sizeof r);
+        CHECK(llm_http_post(&cfg, "/x", bad[i], "{}", 2, &r) != 0 && r.err == LLM_ERR_URL);
+        llm_http_resp_free(&r);
+    }
+}
+
 static void test_llm_parse(void)
 {
     int st; char *b; size_t n;
@@ -1145,9 +1160,20 @@ static void test_llm_parse(void)
                     &st, &b, &n) == -LLM_ERR_HTTP);
     CHECK(parse_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFFF\r\n", 0,
                     &st, &b, &n) == -LLM_ERR_TOO_LARGE);
-    /* chunked wins over Content-Length */
+    /* review (adversary T-11): ambiguous framing is refused, not guessed */
     CHECK(parse_str("HTTP/1.1 200 OK\r\nContent-Length: 99\r\nTransfer-Encoding: chunked\r\n\r\n"
-                    "2\r\nok\r\n0\r\n\r\n", 0, &st, &b, &n) == 1 && n == 2);
+                    "2\r\nok\r\n0\r\n\r\n", 0, &st, &b, &n) == -LLM_ERR_HTTP);
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 5\r\n\r\nokokk", 0,
+                    &st, &b, &n) == -LLM_ERR_HTTP);
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: notchunkedreally\r\n\r\n2\r\nok\r\n0\r\n\r\n",
+                    0, &st, &b, &n) == -LLM_ERR_HTTP);
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n",
+                    0, &st, &b, &n) == -LLM_ERR_HTTP);
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nok", 0,
+                    &st, &b, &n) == 1 && n == 2);
+    free(b);
+    CHECK(parse_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n",
+                    0, &st, &b, &n) == 1 && n == 2);
     free(b);
     /* close-delimited */
     CHECK(parse_str("HTTP/1.1 200 OK\r\n\r\nabc", 0, &st, &b, &n) == 0);
@@ -1173,6 +1199,7 @@ static void test_llm_parse(void)
 
 /* ---- T-13: llm.conf, key loading, CHAT when the conf failed ---- */
 #include "llm_conf.h"
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define CONF_FAKE_KEY "agtest-FAKEKEY-0123456789abcdef"
@@ -1280,6 +1307,35 @@ static int conf_all_zero(const void *p, size_t n)
     return 1;
 }
 
+/* review (adversary T-13): a key pasted as api_key_file is never quoted; a FIFO does not hang; a bad file
+ * leaves no half-applied settings. */
+static void test_llm_conf_review(void)
+{
+    char dir[] = "/tmp/agconfXXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    char text[256], err[256], fifo[64];
+    llm_conf_t c;
+    snprintf(text, sizeof text, "api_key_file = %s\n", CONF_FAKE_KEY);
+    llm_conf_defaults(&c);
+    CHECK(llm_conf_parse(&c, text, err, sizeof err) == 0);
+    CHECK(llm_conf_read_key(&c, err, sizeof err) == -1);
+    CHECK(strstr(err, CONF_FAKE_KEY) == NULL && strstr(err, "key file") != NULL);
+
+    snprintf(fifo, sizeof fifo, "%s/fifo", dir);
+    CHECK(mkfifo(fifo, 0600) == 0);
+    snprintf(c.api_key_file, sizeof c.api_key_file, "%s", fifo);
+    CHECK(llm_conf_read_key(&c, err, sizeof err) == -1);             /* returns instead of blocking */
+    CHECK(strstr(err, "regular") != NULL && strstr(err, fifo) == NULL);
+    CHECK(llm_conf_load(&c, fifo, err, sizeof err) == -1);
+    unlink(fifo);
+    rmdir(dir);
+
+    CHECK(llm_conf_parse(&c, "model = half-applied\ntls = maybe\n", err, sizeof err) == -1);
+    llm_conf_t d;
+    llm_conf_defaults(&d);
+    CHECK(strcmp(c.model, d.model) == 0);                            /* defaults again, not "half-applied" */
+}
+
 static void test_llm_conf_key(void)
 {
     char dir[] = "/tmp/agconfXXXXXX";
@@ -1359,7 +1415,7 @@ static void test_agentd_chat_conf(void)
 /* Runs mock_llm on one user message; returns the parsed response (caller deletes) or NULL. */
 static cJSON *mock_ask(const char *role, const char *content)
 {
-    char req[512], err[64] = "", *resp = NULL;
+    char req[4096], err[64] = "", *resp = NULL;
     int code = 0;
     snprintf(req, sizeof req,
              "{\"model\":\"x\",\"messages\":[{\"role\":\"system\",\"content\":\"s\"},"
@@ -1448,6 +1504,38 @@ static void test_mock_llm_rules(void)
 static void test_mock_llm_tool_reply(void)
 {
     cJSON *j;
+    /* review (adversary T-14): a long tool result is clipped on a character boundary, and a long error
+     * is still recognised as an error */
+    {
+        char big[2048];
+        size_t o = (size_t)snprintf(big, sizeof big, "{\\\"error\\\":\\\"");
+        for (int i = 0; i < 300 && o + 4 < sizeof big - 8; i++) { memcpy(big + o, "\xc3\xa9", 2); o += 2; }
+        snprintf(big + o, sizeof big - o, "\\\"}");
+        for (int pad = 0; pad < 2; pad++) {            /* both parities of the cut point */
+            char padded[2100];
+            snprintf(padded, sizeof padded, "%.*s%s", pad, "ab", big);
+            j = mock_ask("tool", padded);
+            const cJSON *c0 = cJSON_GetObjectItemCaseSensitive(
+                cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(j, "choices"), 0),
+                                                 "message"), "content");
+            CHECK(cJSON_IsString(c0));
+            if (cJSON_IsString(c0)) {
+                const unsigned char *u = (const unsigned char *)c0->valuestring;
+                size_t L = strlen(c0->valuestring);
+                CHECK(L > 0 && (L < 3 || u[L - 1] < 0x80 || u[L - 1] >= 0x80));   /* parsed: see ends-valid below */
+                int ok = 1;                              /* every lead byte is followed by its continuations */
+                for (size_t k = 0; k < L; k++)
+                    if (u[k] >= 0xC0) {
+                        size_t need = u[k] >= 0xF0 ? 4 : u[k] >= 0xE0 ? 3 : 2;
+                        for (size_t m = 1; m < need; m++)
+                            if (k + m >= L || (u[k + m] & 0xC0) != 0x80) ok = 0;
+                    }
+                CHECK(ok);
+                CHECK(pad == 1 || strstr(c0->valuestring, "I could not do that:") != NULL);
+            }
+            cJSON_Delete(j);
+        }
+    }
     /* row 5: tool role wins even when the result text holds keywords */
     j = mock_ask("tool", "{\\\"speed_mps\\\":8,\\\"stop\\\":1}"); mock_expect_text(j, "speed_mps"); cJSON_Delete(j);
     j = mock_ask("tool", "{\\\"error\\\":\\\"out of range\\\"}");
@@ -1508,6 +1596,18 @@ static void test_manifest_load(void)
 
 static void test_manifest_reject(void)
 {
+    /* review (adversary T-12): keys are case-sensitive, nothing may follow the document */
+    CHECK(man_load("{\"TOOLS\":[{\"name\":\"a\",\"action\":\"deny\"}]}") == -1);
+    CHECK(man_load("{\"tools\":[{\"NAME\":\"a\",\"action\":\"deny\"}]}") == -1);
+    CHECK(man_load("{\"tools\":[{\"name\":\"a\",\"ACTION\":\"deny\"}]}") == -1);
+    CHECK(man_load("{\"tools\":[{\"name\":\"a\",\"action\":\"deny\"}]} garbage") == -1);
+    {
+        ag_manifest_t nm;
+        char e[96];
+        CHECK(manifest_load_string(&nm, "{\"tools\":[{\"name\":\"a\",\"action\":\"deny\"}]}", e, sizeof e) == 0);
+        CHECK(manifest_find(&nm, NULL) == NULL);
+        manifest_free(&nm);
+    }
     CHECK(man_load("{\"tools\":[{\"name\":\"a\",\"action\":\"deny\"}]}") == 0);
     CHECK(man_load("{\"tools\":[{\"name\":\"a\",\"action\":\"deny\"},{\"name\":\"a\",\"action\":\"deny\"}]}") == -1);
     CHECK(man_load("{\"tools\":[{\"name\":\"a\",\"action\":\"format_disk\"}]}") == -1);
@@ -1533,6 +1633,10 @@ static void test_manifest_validate(void)
     ag_manifest_t m;
     char err[96];
     CHECK(manifest_load_file(&m, "config/manifest.json", err, sizeof err) == 0);
+    /* review (adversary T-12): a differently-cased key is an unknown argument, not the declared one */
+    CHECK(man_args(&m, "emergency_stop", "{\"REASON\":\"x\"}") == -1);
+    CHECK(man_args(&m, "set_cruise", "{\"SPEED_MPS\":5}") == -1);
+    CHECK(man_args(&m, "set_cruise", "{\"speed_mps\":5,\"Speed_mps\":900}") == -1);
     /* minimum / maximum / required / type */
     CHECK(man_args(&m, "set_cruise", "{\"speed_mps\":15}") == 0);
     CHECK(man_args(&m, "set_cruise", "{\"speed_mps\":0}") == 0);
@@ -1621,10 +1725,12 @@ int main(void)
     RUN(test_keepalive_disarm);
     RUN(test_llm_url);
     RUN(test_llm_parse);
+    RUN(test_llm_headers);
     RUN(test_llm_conf_defaults);
     RUN(test_llm_conf_parse);
     RUN(test_llm_conf_bad);
     RUN(test_llm_conf_key);
+    RUN(test_llm_conf_review);
     RUN(test_agentd_chat_conf);
     RUN(test_mock_llm_rules);
     RUN(test_mock_llm_tool_reply);

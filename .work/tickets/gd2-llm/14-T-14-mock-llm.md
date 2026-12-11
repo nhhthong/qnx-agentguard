@@ -57,3 +57,7 @@ Decisions:
 - The mock is enabled by `-m` or `/data/agentguard/mock`: wiring is T-17 (the flag is T-15/T-17), not in this ticket.
 Not verified here: nothing QNX-specific (portable C11); no `verify on QNX` spots.
 Applied: test-plan; skip: no review-code run (new module without callers, tests cover each rule).
+
+Review (/review-code, after merge; Standards, Spec, Adversary sonnet):
+- Fixed: a tool result over 511 bytes was cut before parsing, so a long error lost its "I could not do that" form and a cut inside a multibyte character made invalid UTF-8: the whole content is parsed and only the text is clipped on a character boundary.
+- Noted (decision recorded): the `role:tool` row is checked first, which deviates from the table order so that a tool result containing "speed" cannot start another call; `go -5 m/s` gives 5 (the first number has no sign, as the spec words it); `stopwatch`/`good` match by substring as the spec words it; the `llm_fn` typedef lives in `mock_llm.h` until a second user needs its own header.
