@@ -106,6 +106,9 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
     if (cmd == DCMD_AG_ESTOP && in_len >= sizeof(ag_estop_t))
         snprintf(reason, sizeof reason, "%.*s", (int)sizeof reason - 1,
                  ((const ag_estop_t *)data)->reason);
+    for (char *q = reason; *q; q++)                       /* a direct devctl caller bypasses agentd's check */
+        if ((unsigned char)*q < 0x20 || (unsigned char)*q > 0x7e)
+            *q = '?';
 
     size_t out_len = 0;
     rc = devctl_run(&ctl, now_ms(), cmd, writable, data, in_len, _DEVCTL_DATA(msg->o), cap,
@@ -146,14 +149,16 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
     if (len < 0 || (size_t)len >= sizeof line)
         return EOVERFLOW;
 
+    /* One snapshot per open: the line is rebuilt on every call, so a second read at offset > 0 would
+     * return the tail of a different line. Offset 0 gets the line (cut to the buffer), then EOF. */
     size_t n = 0;
-    if (ocb->offset >= 0 && ocb->offset < (off_t)len) {
-        n = (size_t)len - (size_t)ocb->offset;
-        if (msg->i.nbytes >= 0 && n > (size_t)msg->i.nbytes)
+    if (ocb->offset == 0) {
+        n = (size_t)len;
+        if (n > (size_t)msg->i.nbytes)                    /* nbytes is unsigned; verify on QNX */
             n = (size_t)msg->i.nbytes;
     }
     /* Reply from our buffer, not an iov into the stack after return. verify on QNX */
-    MsgReply(ctp->rcvid, (long)n, line + (n ? ocb->offset : 0), n);
+    MsgReply(ctp->rcvid, (long)n, line, n);
     ocb->offset += (off_t)n;
     return _RESMGR_NOREPLY;                               /* verify on QNX */
 }
