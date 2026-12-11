@@ -117,6 +117,22 @@ Spec: `docs/SPEC.md`. When the spec and the code disagree, follow the spec and s
 - Do not add third-party logos or trademarks to the UI, docs or video assets.
 - After each PR, list the `verify on QNX` spots for the owner.
 
+## 8. Rule table (what enforces each rule)
+
+A rule that repeats while it says `written only` moves up one level at the next retro.
+
+| Mistake (times seen) | Enforced by |
+|---|---|
+| QNX call without `/* verify on QNX */` (3) | `check: scripts/check-verify-tags.sh` (in `make qnx-check`, CI) |
+| Data race, stale state after a wait (4) | `test: make test-tsan` (CI) |
+| Hung or over-long test (2) | `check: timeout 100` in the Makefile test targets |
+| Ticket files break the ticket rules (2) | `check: node .claude/skills/plan-tickets/check-tickets.mts .work/tickets` (CI) |
+| Key committed | `check: scripts/check-secrets.sh` (CI) |
+| Key echoed in a reply, event or error (2) | written only; shared canary test due with T-16 |
+| Hostile input passes a parser (3) | written only; shared hostile-input test due with T-16 |
+| Regression test not seen red first (2) | written only |
+
+
 ---
 
 **These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.

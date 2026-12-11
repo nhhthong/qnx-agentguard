@@ -30,7 +30,9 @@ One PR per ticket carries everything: code, review fixes, and the ticket file se
 2. **Review tier by risk.** Full five axes (Standards, Spec, Impact, Adversary x2) when the ticket touches safety, secrets, network or locking (T-16). Standards + Spec only for wiring, docs or tests (T-17).
 3. **Review fixes in the same PR**, and a regression test per Act-on finding. Run the new test against the old code once and note whether it was red.
 4. **Progress line**, the last line of every turn: `ticket . step . PR . CI . waiting on you`. Source: `node .claude/skills/session-progress/state.mts`.
-5. **Hard timeouts.** Run `timeout 100 make test` (or a single binary) in the foreground. Anything longer goes in the background with a `timeout`. A hung test is killed by pid and reported, never waited on.
+5. **Hard timeouts.** The Makefile test targets carry `timeout 100`; a hung test fails there. Anything longer goes in the background. Kill a hung run by pid and report it.
+
+What each recurring mistake is enforced by: the rule table in `CLAUDE.md`.
 
 ## What Mode decides
 
