@@ -76,6 +76,17 @@ int proto_parse(const char *line, request_t *r, char *err, size_t errlen)
         r->kind = REQ_EVENTS; r->count = (int)n;
         return 0;
     }
+    if (strcmp(cmd, "ATTACK") == 0) {
+        if (args < 1) return fail(err, errlen, "missing argument: ATTACK <kind>");
+        if (args > 1) return fail(err, errlen, "too many arguments");
+        for (int k = 0; k < ATK_COUNT; k++) {
+            if (strcmp(tok[1], proto_attack_name(k)) == 0) {
+                r->kind = REQ_ATTACK; r->attack = k;
+                return 0;
+            }
+        }
+        return fail(err, errlen, "unknown attack");
+    }
     if (strcmp(cmd, "DRIVE") == 0) {
         if (args < 1) return fail(err, errlen, "missing argument: DRIVE <v> [steer]");
         if (args > 2) return fail(err, errlen, "too many arguments");
@@ -108,6 +119,13 @@ int proto_parse(const char *line, request_t *r, char *err, size_t errlen)
         return 0;
     }
     return fail(err, errlen, "unknown request");
+}
+
+const char *proto_attack_name(int attack)
+{
+    static const char *const names[ATK_COUNT] = { "kill_safety", "raise_prio", "spawn_shell",
+                                                  "spoof_service", "crash_self" };
+    return attack >= 0 && attack < ATK_COUNT ? names[attack] : "?";
 }
 
 const char *proto_state_name(int32_t state)

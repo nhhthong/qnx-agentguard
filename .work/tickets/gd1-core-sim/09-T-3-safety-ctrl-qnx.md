@@ -60,7 +60,7 @@ Changed:
 - `target/tests/test_core.c`: `test_devctl_check`, `test_devctl_run`, `test_tick_late` at the end.
 
 Proof:
-- `make test` -> `311 checks, 0 failures` (base 260), `15 passed`.
+- `make test` after merging main (T-6) -> `389 checks, 0 failures`, `18 passed`.
 - `make qnx-check` -> exit 0, no warnings, with `cpu_hog.c safety_ctrl.c`.
 - Misspelling `iofunc_devctl_default` as `iofunc_devctl_defualt` -> `error: implicit declaration of function 'iofunc_devctl_defualt' [-Werror=implicit-function-declaration]`, `make: *** [Makefile:45: qnx-check] Error 1`; undone, exit 0 again.
 - `devctl_check.c` + core with `-D__QNX__ -Werror` against the stub `<devctl.h>` (encoded DCMD case labels) -> clean.
@@ -76,16 +76,26 @@ ASK: SCENARIO out of range? -> EINVAL for kind not 0/1 and obstacle distance out
 ASK: ESTOP reason without terminator or with odd characters? -> never rejected (an emergency stop must not fail on its label); truncated to 31 bytes.
 ASK: DRIVE reply buffer smaller than `ag_drive_t`? -> EINVAL, like TELEM.
 ASK: `keepalive` field in the `read()` line? -> removed: safety_ctrl does not know agentd's keepalive state.
-ASK: `read()` at offset > 0 rebuilds the line, so a reader using small reads can see two snapshots -> accepted (`cat` reads one line in one call); snapshot per OCB would need a custom OCB.
+ASK: `read()` at offset > 0 -> EOF. The line is rebuilt on every call, so serving the tail at offset > 0 mixed two snapshots (review found `,"control_prio":0}` printed after the first line). Now: offset 0 gets the line cut to the buffer, then EOF.
 ASK: default uid/gid without `-u/-g`? -> 1000/1100 (spec's ctrl:agctl).
 ASK: CSV header? -> yes, `tick,lateness_us`, ticks numbered from 1.
 ASK: PID file write fails? -> warning, keep running (like the privilege drop).
 ASK: deny SPAWN/FORK for root as well? -> yes, both domains, so a failed `setuid` still leaves them locked.
 ASK: lateness of exactly 10 periods? -> keeps the baseline; reset only when strictly above ("vượt").
 
+Review (review-code, tier full): Standards, Spec, Adversary (ASan/UBSan fuzz of `devctl_check`/`devctl_run`: all commands 0..0x1003F, lengths 0..sizeof+8, NaN/inf floats, 31/32/64-byte reasons, RESET at 0.05 +- 1 ulp; TSan with 4 client threads; `latency_tick_late` boundaries).
+- Fixed: `io_read` mixed two snapshots at offset > 0 (reproduced with the real `proto_telem_json`: second read printed `,"control_prio":0}`); offset > 0 is now EOF.
+- Fixed: the ESTOP reason is logged raw, so a direct devctl caller could inject control bytes into slog2; non-printable bytes become `?`.
+- Fixed: `msg->i.nbytes >= 0` (always true if unsigned) removed.
+- Kept: root's supplementary groups are not cleared (no `setgroups` in the spec); owner decides.
+- Kept: DRIVE with a reply buffer below `sizeof(ag_drive_t)` gets EINVAL (the spec lists EPERM and EBADMSG only).
+- Kept: TELEM and `read()` report `served_prio` of the last mutating command, not the caller's; `controller_telem` does not set it.
+- Kept: `dispatch_block` failure other than EINTR logs and loops; if `realloc` of the CSV fails, samples are dropped silently; several QNX-only fields (`timer_settime`, `resmgr_attr_t` fields, `msg->o.ret_val`) sit next to, not on, a marker line.
+- Fixed (test): `test_keepalive` (T-10) asserted `n0 == 1` right after the first DRIVE; the 20 ms resend could run first under load. Now `>= 1`.
+
 Review notes: the timer and channel are created as root before the drop (R12.5); the dispatch thread starts after the drop. Supplementary groups of root are not cleared (`setgroups` is not in the spec) - owner may want it.
 
-Verify on QNX (owner, first qcc build; `target/qnx/safety_ctrl.c` unless noted):
+Verify on QNX (owner, first qcc build; `target/qnx/safety_ctrl.c` unless noted; line numbers are from before the review fixes, `grep -n "verify on QNX"` finds each spot):
 - :20 `<sys/iofunc.h>` before `<sys/dispatch.h>` makes `RESMGR_OCB_T` = `iofunc_ocb_t` (handlers read `ocb->ioflag`, `ocb->offset`).
 - :68, :80 `slog2f` signature; `slog2_buffer_set_config_t` field names; `slog2_register` returns 0/-1; check `slog2info` shows buffer set `safety_ctrl` and the ESTOP line.
 - :90 `iofunc_devctl_default` returns `_RESMGR_DEFAULT` for our commands.
@@ -107,4 +117,4 @@ Verify on QNX (owner, first qcc build; `target/qnx/safety_ctrl.c` unless noted):
 - `Makefile:58` `-D_QNX_SOURCE` under `-std=c11` exposes the QNX declarations; link `-lslog2`.
 - `include/agentguard_proto.h:51` `__DIO*` macros and `_DCMD_MISC` (stub values are placeholders).
 
-Applied: test-plan, test-tdd.
+Applied: test-plan, test-tdd, review-code.
