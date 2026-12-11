@@ -1975,6 +1975,29 @@ static void test_chat_secrets(void)
     CHECK(strstr(out, "FAKEKEY") == NULL);
     free(out);
     free(f.last_req);
+    /* the key echoed as an argument value or name never comes back in tools[] */
+    f = (fake_llm_t){ .replies = { TC("emergency_stop", "{\\\"reason\\\":\\\"agtest-FAKEKEY-42\\\"}"), TEXT("ok") }, .n = 2 };
+    out = agentd_handle(a, "CHAT hi");
+    CHECK(strstr(out, "FAKEKEY") == NULL && strstr(out, "emergency_stop") != NULL);
+    free(out);
+    free(f.last_req);
+    f = (fake_llm_t){ .replies = { TC("set_cruise", "{\\\"agtest-FAKEKEY-42\\\":1}"), TEXT("ok") }, .n = 2 };
+    out = agentd_handle(a, "CHAT hi");
+    CHECK(strstr(out, "FAKEKEY") == NULL && strstr(out, "unknown argument") != NULL);
+    free(out);
+    free(f.last_req);
+    /* trailing bytes after the arguments object are not valid JSON; a \u0000 escape refuses the reply */
+    memset(&fk, 0, sizeof fk);
+    f = (fake_llm_t){ .replies = { TC("set_cruise", "{\\\"speed_mps\\\":8} xyz"), TEXT("ok") }, .n = 2 };
+    out = agentd_handle(a, "CHAT hi");
+    CHECK(strstr(out, "not valid JSON") != NULL && fk.calls == 0);
+    free(out);
+    free(f.last_req);
+    f = (fake_llm_t){ .replies = { TC("set_cruise\\u0000evil", "{\\\"speed_mps\\\":8}") }, .n = 1 };
+    out = agentd_handle(a, "CHAT hi");
+    CHECK(strstr(out, "\"ok\":false") != NULL && fk.calls == 0);
+    free(out);
+    free(f.last_req);
     ag_wipe(chat_conf.api_key, sizeof chat_conf.api_key);
 }
 

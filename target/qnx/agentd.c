@@ -307,6 +307,7 @@ int main(int argc, char **argv)
      * The mock (-m, or the file /data/agentguard/mock) needs no key and survives a bad conf (manifest
      * from the conf default then). verify on QNX: agentd runs as 1001:1100 and llm.key is 0400 owned
      * by 1001 (put-key.sh); manifest.json is readable by 1001. */
+    /* verify on QNX: agentd (uid 1001) can stat /data/agentguard under the ability lock */
     if (!mock && access(AG_MOCK_FLAG, F_OK) == 0)
         mock = 1;
     static llm_conf_t llm;

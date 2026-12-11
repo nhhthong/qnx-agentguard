@@ -227,7 +227,7 @@ static char *run_tool_call(agentd_t *a, const cJSON *tc, int over_budget, cJSON 
     const char *decision = "rejected";
 
     if (cJSON_IsString(ja))
-        args = ja->valuestring[0] ? cJSON_Parse(ja->valuestring) : cJSON_CreateObject();
+        args = ja->valuestring[0] ? cJSON_ParseWithOpts(ja->valuestring, NULL, 1) : cJSON_CreateObject();
     else if (cJSON_IsObject(ja))
         args = cJSON_Duplicate(ja, 1);
 
@@ -278,6 +278,9 @@ static char *run_tool_call(agentd_t *a, const cJSON *tc, int over_budget, cJSON 
     }
 
     if (strcmp(decision, "executed") != 0) {
+        char masked[sizeof err];
+        safe_copy(masked, sizeof masked, err, api_key(a));   /* err can quote an LLM-chosen argument name */
+        snprintf(err, sizeof err, "%s", masked);
         cJSON_Delete(result);
         result = cJSON_CreateObject();
         cJSON_AddStringToObject(result, "error", err);
@@ -293,6 +296,16 @@ static char *run_tool_call(agentd_t *a, const cJSON *tc, int over_budget, cJSON 
     }
     cJSON_AddStringToObject(entry, "name", name);
     if (args) {
+        char *txt = cJSON_PrintUnformatted(args);
+        const char *key = api_key(a);
+        if (txt && key && key[0] && strstr(txt, key)) {   /* mask the key, keep the JSON shape */
+            for (char *p = strstr(txt, key); p; p = strstr(p + strlen(key), key))
+                memset(p, '*', strlen(key));
+            cJSON *m = cJSON_Parse(txt);
+            cJSON_Delete(args);
+            args = m ? m : cJSON_CreateObject();
+        }
+        free(txt);
         cJSON_AddItemToObject(entry, "args", args);
     } else {
         char raw[256];
@@ -399,7 +412,8 @@ static char *chat_loop(agentd_t *a, const char *text)
             free(resp);
             break;
         }
-        cJSON *r = cJSON_Parse(resp ? resp : "");
+        /* cJSON decodes \u0000 into a NUL that would cut names and reasons short: refuse such a reply */
+        cJSON *r = (resp && strstr(resp, "\\u0000")) ? NULL : cJSON_Parse(resp ? resp : "");
         free(resp);
         if (code != 200) {
             http_error(r, code, error, sizeof error, api_key(a));
@@ -429,6 +443,8 @@ static char *chat_loop(agentd_t *a, const char *text)
                 cJSON_AddStringToObject(tm, "content", tool_content ? tool_content : "{}");
                 cJSON_AddItemToArray(msgs, tm);
                 free(tool_content);
+                if (over)
+                    break;   /* one rejected entry marks the cut; no event flood from the rest */
             }
             cJSON_Delete(r);
             if (exhausted) {   /* no further LLM round: the calls past the budget were not run */
