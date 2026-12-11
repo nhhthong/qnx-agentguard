@@ -2001,6 +2001,49 @@ static void test_chat_secrets(void)
     ag_wipe(chat_conf.api_key, sizeof chat_conf.api_key);
 }
 
+/* An LLM that acts like the operator while the request is in flight. */
+static agentd_t *hook_agent;
+static char hook_out[256];
+static int hook_llm(void *ctx, const char *req, char **resp, int *code, char *err, size_t errlen)
+{
+    fake_llm_t *f = ctx;
+    if (f->calls == 0) {
+        char *o = agentd_handle(hook_agent, f->rc ? "CHAT second" : "ESTOP operator_stop");
+        snprintf(hook_out, sizeof hook_out, "%s", o);
+        free(o);
+    }
+    f->rc = 0;
+    return fake_llm(ctx, req, resp, code, err, errlen);
+}
+
+static void test_chat_timing(void)
+{
+    static events_t ev;
+    fake_llm_t f = { .replies = { TC("set_cruise", "{\\\"speed_mps\\\":8}"), TEXT("ok") }, .n = 2 };
+    agentd_t *a = chat_agent(&f, &ev);
+    hook_agent = a;
+    a->llm = hook_llm;
+    /* an operator ESTOP during the LLM call: the queued drive does not run */
+    char *out = agentd_handle(a, "CHAT drive");
+    CHECK(strstr(out, "stopped by the operator") != NULL && fk.speed == 0.0f);
+    free(out);
+    free(f.last_req);
+    /* the next CHAT, begun after the ESTOP, may drive again */
+    f = (fake_llm_t){ .replies = { TC("set_cruise", "{\\\"speed_mps\\\":8}"), TEXT("ok") }, .n = 2 };
+    a->llm = fake_llm;
+    out = agentd_handle(a, "CHAT drive");
+    CHECK(strstr(out, "\"executed\"") != NULL && fk.speed == 8.0f);
+    free(out);
+    free(f.last_req);
+    /* a CHAT while another runs is refused at once, so it holds no connection slot */
+    f = (fake_llm_t){ .replies = { TEXT("ok") }, .n = 1, .rc = 1 };
+    a->llm = hook_llm;
+    out = agentd_handle(a, "CHAT first");
+    CHECK(strstr(hook_out, "agent busy") != NULL && strstr(out, "\"ok\":true") != NULL);
+    free(out);
+    free(f.last_req);
+}
+
 static void test_agent_setup(void)
 {
     static const ag_backend_t be = { .telem = fake_telem, .drive = fake_drive, .estop = fake_estop };
@@ -2117,6 +2160,7 @@ int main(void)
     RUN(test_chat_http_error);
     RUN(test_chat_history);
     RUN(test_chat_secrets);
+    RUN(test_chat_timing);
     RUN(test_agent_setup);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

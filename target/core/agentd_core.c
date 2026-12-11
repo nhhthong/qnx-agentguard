@@ -215,7 +215,7 @@ static const char *api_key(const agentd_t *a) { return a->conf ? a->conf->api_ke
 
 /* One tool call through layer 1 (exists -> valid JSON -> not deny -> schema) and the backend.
  * Fills entry (name, args, decision, result) and returns the role:tool content (malloc'd). */
-static char *run_tool_call(agentd_t *a, const cJSON *tc, int over_budget, cJSON *entry)
+static char *run_tool_call(agentd_t *a, const cJSON *tc, int over_budget, unsigned gen, cJSON *entry)
 {
     const cJSON *fn = cJSON_GetObjectItemCaseSensitive(tc, "function");
     const cJSON *jn = cJSON_GetObjectItemCaseSensitive(fn, "name");
@@ -233,6 +233,8 @@ static char *run_tool_call(agentd_t *a, const cJSON *tc, int over_budget, cJSON 
 
     if (over_budget) {
         snprintf(err, sizeof err, "tool call budget exhausted");
+    } else if (t && t->action == AG_ACT_DRIVE && atomic_load(&a->stop_gen) != gen) {
+        snprintf(err, sizeof err, "stopped by the operator since this request began");
     } else if (!t) {
         snprintf(err, sizeof err, "unknown tool");
     } else if (!args) {
@@ -403,6 +405,7 @@ static char *chat_loop(agentd_t *a, const char *text)
     cJSON *out = cJSON_CreateObject(), *tools = cJSON_CreateArray();
     char error[256] = "", reply[AG_CHAT_REPLY_MAX] = "";
     int used = 0, ok = 0;
+    unsigned gen = atomic_load(&a->stop_gen);
     for (;;) {
         char *body = cJSON_PrintUnformatted(req), *resp = NULL, lerr[200] = "";
         int code = 0, rc = body ? a->llm(a->llm_ctx, body, &resp, &code, lerr, sizeof lerr) : ENOMEM;
@@ -434,7 +437,7 @@ static char *chat_loop(agentd_t *a, const char *text)
                 if (!over)
                     used++;
                 cJSON *entry = cJSON_CreateObject();
-                char *tool_content = run_tool_call(a, tc, over, entry);
+                char *tool_content = run_tool_call(a, tc, over, gen, entry);
                 cJSON_AddItemToArray(tools, entry);
                 const cJSON *id = cJSON_GetObjectItemCaseSensitive(tc, "id");
                 cJSON *tm = cJSON_CreateObject();
@@ -485,7 +488,8 @@ static char *chat_reply(agentd_t *a, const char *line)
     if (n > 0 && text[n - 1] == '\r')
         text[n - 1] = '\0';
 
-    pthread_mutex_lock(&chat_mu);
+    if (pthread_mutex_trylock(&chat_mu) != 0)   /* queued CHATs would hold connection slots the operator needs */
+        return error_reply("agent busy: another CHAT is running");
     char *r;
     if (!a->llm || !a->manifest) {
         char msg[256];
@@ -629,6 +633,7 @@ char *agentd_handle(agentd_t *a, const char *line)
         break;
     }
     case REQ_ESTOP: {
+        atomic_fetch_add(&a->stop_gen, 1);
         int rc = agent_estop(a, r.reason);
         if (rc != 0) {
             cJSON_Delete(o);

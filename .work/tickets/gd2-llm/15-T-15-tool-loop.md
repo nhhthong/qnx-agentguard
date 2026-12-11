@@ -49,3 +49,14 @@ Decisions:
 - The API key (from `conf->api_key`) is masked with `*` in `error.message`, the reply text, tool names and raw args before they are clipped, so an echoing server cannot leak it; events are built from the masked text, clipped to 63 bytes on a UTF-8 boundary with control characters replaced.
 - An answer is clipped to 1024 bytes; history keeps the user text (<= 2047 bytes) and the clipped answer.
 Not verified here: nothing QNX-specific ran. verify on QNX: `access("/data/agentguard/mock")` and the manifest being readable by agentd (1001:1100) after step 3; `regcomp`/`regexec` (manifest.c, now linked into agentd) from QNX libc.
+
+## Review (review-code, 5 axes)
+Act on, fixed in this PR (each with a test in test_core.c):
+- Key echoed by the LLM no longer comes back in `tools[].args` or `result.error`.
+- `\u0000` in an LLM reply is refused (it cut tool names and reasons short).
+- Trailing bytes after the arguments object are "not valid JSON".
+- Calls past the budget: one rejected entry, then stop (no event-ring flood).
+- Operator ESTOP bumps `stop_gen`; a CHAT begun earlier drives no more (vehicle moved after ESTOP+RESET).
+- A CHAT while another runs returns "agent busy" at once (queued CHATs used all 16 connection slots).
+Noted: `rejected` also covers budget overrun (ASK); invented budget reply text; `disable_safety_systems` with non-JSON args is `rejected`, spec l.157 says always denied; `chat_mu`/`hist_mu` are file-global; ESTOP reason is only constrained by the manifest pattern; a CHAT whose client left still runs to the end (no drive after ESTOP, see above).
+verify on QNX: `access(/data/agentguard/mock)`; manifest.json readable by 1001:1100; regcomp linkage in agentd; PING with and without the mock flag file.

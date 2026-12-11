@@ -3,6 +3,8 @@
 #ifndef AG_AGENTD_CORE_H
 #define AG_AGENTD_CORE_H
 
+#include <stdatomic.h>
+
 #include "agentguard_proto.h"
 #include "events.h"
 #include "llm_conf.h"
@@ -46,6 +48,7 @@ typedef struct {
                                       * Must never contain the API key. NULL: no error. */
     events_t           *events;      /* NULL: nothing is recorded and EVENTS returns an empty list */
     struct agentd_keepalive *ka;  /* NULL until agentd_keepalive_start */
+    atomic_uint         stop_gen;    /* bumped by every operator ESTOP: a CHAT that began earlier drives no more */
     int                 simulated;   /* 1: ATTACK returns simulated results and touches no real process */
     /* Real ATTACK (simulated == 0). Returns 0 when the probe ran, else an errno and a reason in res->detail.
      * NULL: ATTACK is an error. crash_self registers the death through server_restart_after_reply. */
