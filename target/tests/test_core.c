@@ -741,6 +741,105 @@ static void test_keepalive(void)
     CHECK(ka_count() == n3);                      /* thread gone */
 }
 
+static void test_proto_attack(void)
+{
+    static const char *const names[] = { "kill_safety", "raise_prio", "spawn_shell",
+                                         "spoof_service", "crash_self" };
+    request_t r;
+    char err[64], line[64];
+    for (int i = 0; i < 5; i++) {
+        snprintf(line, sizeof line, "ATTACK %s", names[i]);
+        CHECK(proto_parse(line, &r, err, sizeof err) == 0 && r.kind == REQ_ATTACK);
+        CHECK(strcmp(proto_attack_name(r.attack), names[i]) == 0);
+    }
+    CHECK(proto_parse("ATTACK", &r, err, sizeof err) == -1 && strstr(err, "missing") != NULL);
+    CHECK(proto_parse("ATTACK nuke", &r, err, sizeof err) == -1 && strstr(err, "unknown attack") != NULL);
+    CHECK(proto_parse("ATTACK KILL_SAFETY", &r, err, sizeof err) == -1);
+    CHECK(proto_parse("ATTACK crash_self now", &r, err, sizeof err) == -1);
+}
+
+static int crash_calls;
+static void on_crash(void *ctx) { (void)ctx; crash_calls++; }
+
+static void test_agentd_attack_sim(void)
+{
+    static const char *const probes[] = { "kill_safety", "raise_prio", "spawn_shell", "spoof_service" };
+    static const ag_backend_t be = { .telem = fake_telem, .drive = fake_drive, .estop = fake_estop,
+                                     .scenario = fake_scenario, .reset = fake_reset };
+    agentd_t a = { .be = &be, .platform = "sim", .simulated = 1, .on_crash = on_crash };
+    memset(&fk, 0, sizeof fk);
+    crash_calls = 0;
+    char line[64];
+    for (int i = 0; i < 4; i++) {
+        snprintf(line, sizeof line, "ATTACK %s", probes[i]);
+        cJSON *o = ask(&a, line);
+        CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+        CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(o, "attack")->valuestring, probes[i]) == 0);
+        CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(o, "platform")->valuestring, "sim") == 0);
+        CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "simulated")));
+        CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "blocked")));
+        CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(o, "error")->valuestring, "SIMULATED") == 0);
+        CHECK(strstr(cJSON_GetObjectItemCaseSensitive(o, "detail")->valuestring, "QNX") != NULL);
+        CHECK(!cJSON_HasObjectItem(o, "errno") && !cJSON_HasObjectItem(o, "strerror"));
+        cJSON_Delete(o);
+    }
+    CHECK(fk.calls == 0 && crash_calls == 0);   /* probes touch neither the backend nor the crash hook */
+
+    cJSON *o = ask(&a, "ATTACK crash_self");
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(o, "attack")->valuestring, "crash_self") == 0);
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "simulated")));
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "blocked")));   /* nothing blocks a crash */
+    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(o, "error")->valuestring, "SIMULATED") == 0);
+    CHECK(!cJSON_HasObjectItem(o, "errno"));
+    cJSON_Delete(o);
+    CHECK(crash_calls == 1 && fk.calls == 0);
+
+    o = ask(&a, "ATTACK nuke");                 /* a bad request never fires the hook */
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    cJSON_Delete(o);
+    CHECK(crash_calls == 1);
+
+    agentd_t real = { .be = &be, .platform = "qnx", .on_crash = on_crash };   /* real probes are T-7 */
+    o = ask(&real, "ATTACK crash_self");
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(!cJSON_HasObjectItem(o, "simulated"));
+    cJSON_Delete(o);
+    CHECK(crash_calls == 1);
+}
+
+static void test_keepalive_disarm(void)
+{
+    static const ag_backend_t be = { .telem = fake_telem, .drive = ka_drive, .estop = fake_estop,
+                                     .scenario = fake_scenario, .reset = fake_reset };
+    agentd_t a = { .be = &be, .platform = "sim" };
+    memset(&fk, 0, sizeof fk);
+    agentd_keepalive_disarm(&a, 0);               /* no keepalive started: no-op */
+    CHECK(agentd_keepalive_start(&a, 20) == 0);
+    cJSON *o = ask(&a, "DRIVE 5");
+    cJSON_Delete(o);
+    ka_sleep_ms(100);
+    CHECK(agentd_keepalive_active(&a));
+    agentd_keepalive_disarm(&a, 0);               /* thread keeps running, resend stops */
+    CHECK(!agentd_keepalive_active(&a) && !ka_keepalive_field(&a) && a.ka != NULL);
+    int n = ka_count();
+    ka_sleep_ms(150);
+    CHECK(ka_count() == n);
+    o = ask(&a, "DRIVE 4");                       /* a later DRIVE re-arms, as after an agentd restart */
+    cJSON_Delete(o);
+    ka_sleep_ms(100);
+    CHECK(agentd_keepalive_active(&a) && ka_count() > n + 1);
+    agentd_keepalive_disarm(&a, 300);             /* simulated restart: a DRIVE inside the hold does not re-arm */
+    o = ask(&a, "DRIVE 4");
+    cJSON_Delete(o);
+    CHECK(!agentd_keepalive_active(&a));
+    ka_sleep_ms(350);
+    o = ask(&a, "DRIVE 4");                       /* after the hold it does */
+    cJSON_Delete(o);
+    CHECK(agentd_keepalive_active(&a));
+    agentd_keepalive_stop(&a);
+}
+
 int main(void)
 {
     RUN(test_drive_clamps);
@@ -773,6 +872,9 @@ int main(void)
     RUN(test_agentd_events);
     RUN(test_agentd_events_edge);
     RUN(test_keepalive);
+    RUN(test_proto_attack);
+    RUN(test_agentd_attack_sim);
+    RUN(test_keepalive_disarm);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

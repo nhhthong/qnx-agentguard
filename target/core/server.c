@@ -6,6 +6,7 @@
 #include <netinet/in.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -21,12 +22,47 @@
 
 typedef struct {
     int            fd;
+    int            slot;
     line_handler_t handler;
     void          *ctx;
 } conn_t;
 
-static pthread_mutex_t count_mu = PTHREAD_MUTEX_INITIALIZER;
-static int active;
+static pthread_mutex_t count_mu = PTHREAD_MUTEX_INITIALIZER;   /* guards conn_fd, refuse_until_ms */
+static int conn_fd[AG_MAX_CONN];   /* fd + 1 of an open connection, 0 = free slot */
+static uint64_t refuse_until_ms;
+
+typedef struct { unsigned refuse_ms; void (*die)(void *); void *arg; } restart_t;
+static _Thread_local restart_t pending_restart;   /* verify on QNX: _Thread_local in the C11 mode qcc uses */
+
+void server_restart_after_reply(unsigned refuse_ms, void (*die)(void *), void *arg)
+{
+    pending_restart = (restart_t){ refuse_ms, die, arg };
+}
+
+static uint64_t mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+}
+
+static void release_slot(int slot)   /* before close(): the closer must never shut down a reused fd */
+{
+    pthread_mutex_lock(&count_mu);
+    conn_fd[slot] = 0;
+    pthread_mutex_unlock(&count_mu);
+}
+
+/* Open the refusal window, then FIN every connection. Their threads see EOF and clean up. */
+static void drop_all_connections(unsigned refuse_ms)
+{
+    pthread_mutex_lock(&count_mu);
+    refuse_until_ms = mono_ms() + refuse_ms;
+    for (int i = 0; i < AG_MAX_CONN; i++)
+        if (conn_fd[i] > 0)
+            shutdown(conn_fd[i] - 1, SHUT_RDWR);
+    pthread_mutex_unlock(&count_mu);
+}
 
 static int send_all(int fd, const char *buf, size_t len)
 {
@@ -49,7 +85,7 @@ static int send_line(int fd, const char *s)
 
 /* Close after an error reply without losing it: closing with unread input sends RST, which can
  * discard the reply on the peer. Half-close, drain briefly, then close. */
-static void close_after_reply(int fd)
+static void close_after_reply(int fd, int slot)   /* the slot stays taken until the drain is over */
 {
     shutdown(fd, SHUT_WR);
     struct timeval tv = { 0, 200000 };
@@ -57,6 +93,7 @@ static void close_after_reply(int fd)
     char sink[1024];
     for (int i = 0; i < 64 && recv(fd, sink, sizeof sink, 0) > 0; i++)
         ;
+    release_slot(slot);
     close(fd);
 }
 
@@ -82,9 +119,16 @@ static void *conn_main(void *arg)
                 closing = send_line(c.fd,
                     "{\"ok\":false,\"error\":\"NUL byte in request\"}") != 0;
             } else {
+                pending_restart.die = NULL;
                 char *reply = c.handler(c.ctx, buf + start);
                 closing = send_line(c.fd, reply) != 0;
                 free(reply);
+                if (pending_restart.die) {   /* reply is out: now the simulated process dies */
+                    drop_all_connections(pending_restart.refuse_ms);   /* window first: no DRIVE re-arms keepalive after die */
+                    pending_restart.die(pending_restart.arg);
+                    pending_restart.die = NULL;
+                    closing = 1;
+                }
             }
             start = i + 1;
         }
@@ -93,16 +137,15 @@ static void *conn_main(void *arg)
         used -= start;
         if (used > AG_LINE_MAX) {   /* no newline within the limit */
             send_line(c.fd, "{\"ok\":false,\"error\":\"line too long\"}");
-            close_after_reply(c.fd);
+            close_after_reply(c.fd, c.slot);
             c.fd = -1;
             break;
         }
     }
-    if (c.fd >= 0)
+    if (c.fd >= 0) {
+        release_slot(c.slot);
         close(c.fd);
-    pthread_mutex_lock(&count_mu);
-    active--;
-    pthread_mutex_unlock(&count_mu);
+    }
     return NULL;
 }
 
@@ -139,10 +182,18 @@ int server_run(const char *bind_addr, int port, line_handler_t handler, void *ct
             continue;
         }
         pthread_mutex_lock(&count_mu);
-        int ok = active < AG_MAX_CONN;
-        if (ok) active++;
+        int slot = -1, refusing = mono_ms() < refuse_until_ms;
+        for (int i = 0; i < AG_MAX_CONN && !refusing && slot < 0; i++)
+            if (conn_fd[i] == 0) slot = i;
+        if (slot >= 0) conn_fd[slot] = fd + 1;
         pthread_mutex_unlock(&count_mu);
-        if (!ok) {
+        if (refusing) {   /* simulated restart: reset the connection, no reply */
+            struct linger lg = { 1, 0 };
+            setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof lg);   /* verify on QNX: SO_LINGER 0 sends a reset */
+            close(fd);
+            continue;
+        }
+        if (slot < 0) {
             send_line(fd, "{\"ok\":false,\"error\":\"too many connections\"}");
             shutdown(fd, SHUT_WR);   /* no drain here: it would stall the accept loop */
             close(fd);
@@ -151,14 +202,12 @@ int server_run(const char *bind_addr, int port, line_handler_t handler, void *ct
         conn_t *c = malloc(sizeof *c);
         pthread_t th;
         if (c) {
-            c->fd = fd; c->handler = handler; c->ctx = ctx;
+            c->fd = fd; c->slot = slot; c->handler = handler; c->ctx = ctx;
         }
         if (!c || pthread_create(&th, NULL, conn_main, c) != 0) {
             free(c);
+            release_slot(slot);
             close(fd);
-            pthread_mutex_lock(&count_mu);
-            active--;
-            pthread_mutex_unlock(&count_mu);
             continue;
         }
         pthread_detach(th);

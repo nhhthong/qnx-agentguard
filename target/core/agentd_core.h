@@ -23,6 +23,9 @@ typedef struct {
     int                 agent_ready;
     events_t           *events;      /* NULL: nothing is recorded and EVENTS returns an empty list */
     struct agentd_keepalive *ka;  /* NULL until agentd_keepalive_start */
+    int                 simulated;   /* 1: ATTACK returns simulated results and touches no real process */
+    void              (*on_crash)(void *ctx);   /* simulated ATTACK crash_self: registers the death, which runs after the reply */
+    void               *on_crash_ctx;
 } agentd_t;
 
 /* One request line in, one malloc'd JSON reply out (no trailing newline). Never NULL. */
@@ -34,5 +37,7 @@ char *agentd_handle(agentd_t *a, const char *line);
 int  agentd_keepalive_start(agentd_t *a, unsigned period_ms);
 void agentd_keepalive_stop(agentd_t *a);       /* joins the thread; for tests and shutdown */
 int  agentd_keepalive_active(agentd_t *a);
+/* Stops the resend but keeps the thread (safe while the server runs, unlike _stop); a later DRIVE re-arms. */
+void agentd_keepalive_disarm(agentd_t *a, unsigned hold_ms);
 
 #endif

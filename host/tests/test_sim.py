@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: MIT
 """End-to-end tests of the line protocol against the Linux simulator (no isolation is proven here)."""
 import json
+import os
 import socket
 import time
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 TELEM_FIELDS = {"v", "steer", "target_v", "obstacle_m", "state", "p50_us", "p99_us", "max_us",
                 "misses", "ticks", "clamp_count", "last_cmd_age_ms", "served_prio",
@@ -218,3 +221,73 @@ def test_keepalive_holds_speed(agsim):
     stop_and_reset(c)
     assert c.ask("TELEM")["keepalive"] is False
     c.close()
+
+
+PROBES = ["kill_safety", "raise_prio", "spawn_shell", "spoof_service"]
+
+
+def test_attack_probes_simulated(agsim):
+    c = Conn(agsim)
+    for kind in PROBES:
+        r = c.ask(f"ATTACK {kind}")
+        assert r["ok"] is True and r["attack"] == kind and r["platform"] == "sim"
+        assert r["simulated"] is True and r["blocked"] is True
+        assert r["error"] == "SIMULATED"
+        assert "QNX" in r["detail"]
+        assert "errno" not in r and "strerror" not in r
+    for bad in ["ATTACK", "ATTACK nuke", "ATTACK KILL_SAFETY", "ATTACK kill_safety now"]:
+        assert c.ask(bad)["ok"] is False, bad
+    c.close()
+
+
+def test_crash_self_restart(agsim_own):
+    port = agsim_own
+    a, b = Conn(port), Conn(port)          # b is a bystander that must be dropped too
+    assert a.ask("DRIVE 6")["ok"]
+    settle(a, lambda t: t["v"] >= 5.9)
+    assert a.ask("TELEM")["keepalive"] is True
+
+    a.s.sendall(b"ATTACK crash_self\n")
+    t0 = time.monotonic()
+    r = json.loads(a.f.readline())         # the reply comes first
+    assert r["ok"] is True and r["attack"] == "crash_self"
+    assert r["simulated"] is True and r["error"] == "SIMULATED" and "errno" not in r
+    assert a.f.readline() == b""           # then the connection drops
+    b.s.settimeout(3)
+    assert b.f.readline() == b""           # and so does every other one
+    a.close()
+    b.close()
+
+    c = None
+    while c is None:                       # reconnect until the refusal window ends
+        assert time.monotonic() - t0 < 3.0, "agsim did not come back within 3 s"
+        try:
+            c = Conn(port)
+            r = c.ask("PING")
+        except (OSError, ValueError):
+            if c:
+                c.close()
+            c = None
+            time.sleep(0.05)
+    back = time.monotonic() - t0
+    assert 0.3 <= back <= 3.0, back        # spec: back after about 1 s
+    t = c.ask("TELEM")
+    assert t["keepalive"] is False
+    t = settle(c, lambda t: t["state"] == "WATCHDOG_STOP")
+    assert t["state"] == "WATCHDOG_STOP" and t["keepalive"] is False
+    t = settle(c, lambda t: t["v"] <= 0.05)
+    assert t["v"] <= 0.05                  # the controller kept running and stopped the car
+    c.close()
+
+
+def test_no_real_attack_calls():
+    """The simulator and the portable core never call the real attack APIs."""
+    import re
+    pat = re.compile(r"\b(kill|killpg|posix_spawn|posix_spawnp|name_attach|raise)\s*\(")
+    for d in ("target/sim", "target/core"):
+        for name in sorted(os.listdir(os.path.join(ROOT, d))):
+            if not name.endswith((".c", ".h")):
+                continue
+            with open(os.path.join(ROOT, d, name)) as f:
+                code = re.sub(r"/\*.*?\*/|//[^\n]*", "", f.read(), flags=re.S)
+            assert not pat.search(code), f"{d}/{name}"
