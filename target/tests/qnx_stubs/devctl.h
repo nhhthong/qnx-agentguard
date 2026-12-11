@@ -16,4 +16,8 @@
 /* Data that follows a devctl message header, e.g. _DEVCTL_DATA(msg->i). */
 #define _DEVCTL_DATA(msg)   ((void *)((char *)&(msg) + sizeof(msg)))
 
+#include <stddef.h>
+/* Returns EOK (0) or an errno value directly, not -1 (R12.2). */
+int devctl(int fd, int dcmd, void *dev_data_ptr, size_t nbytes, int *dev_info_ptr);
+
 #endif

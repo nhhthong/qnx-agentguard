@@ -948,6 +948,76 @@ static void test_agentd_attack_sim(void)
     CHECK(crash_calls == 1);
 }
 
+/* Real (non-simulated) ATTACK: the platform hook measures, the core only formats. */
+static int hook_calls, hook_last, hook_mode;
+static int fake_attack(void *ctx, int attack, ag_attack_result_t *res)
+{
+    (void)ctx;
+    hook_calls++;
+    hook_last = attack;
+    if (hook_mode == 2) {
+        snprintf(res->detail, sizeof res->detail, "cannot run: no pid file");
+        return ENOENT;
+    }
+    res->blocked = hook_mode == 0;
+    res->err = hook_mode == 0 ? EPERM : 0;
+    snprintf(res->detail, sizeof res->detail, "fake probe");
+    return 0;
+}
+
+static void test_errno_name(void)
+{
+    CHECK(strcmp(proto_errno_name(EPERM), "EPERM") == 0);
+    CHECK(strcmp(proto_errno_name(EINVAL), "EINVAL") == 0);
+    CHECK(strcmp(proto_errno_name(EACCES), "EACCES") == 0);
+    CHECK(strcmp(proto_errno_name(ENOENT), "ENOENT") == 0);
+    CHECK(strcmp(proto_errno_name(0), "NONE") == 0);
+    CHECK(strcmp(proto_errno_name(98765), "E98765") == 0);   /* unknown values are still named */
+}
+
+static void test_agentd_attack_real(void)
+{
+    static const ag_backend_t be = { .telem = fake_telem, .drive = fake_drive, .estop = fake_estop,
+                                     .scenario = fake_scenario, .reset = fake_reset };
+    agentd_t a = { .be = &be, .platform = "qnx", .run_attack = fake_attack };
+    hook_calls = 0;
+
+    hook_mode = 0;                                 /* blocked with a measured errno */
+    cJSON *o = ask(&a, "ATTACK spoof_service");
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(hook_calls == 1 && hook_last == ATK_SPOOF_SERVICE);
+    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(o, "attack")->valuestring, "spoof_service") == 0);
+    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(o, "platform")->valuestring, "qnx") == 0);
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "blocked")));
+    CHECK((int)cJSON_GetObjectItemCaseSensitive(o, "errno")->valuedouble == EPERM);
+    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(o, "error")->valuestring, "EPERM") == 0);
+    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(o, "strerror")->valuestring, strerror(EPERM)) == 0);
+    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(o, "detail")->valuestring, "fake probe") == 0);
+    CHECK(!cJSON_HasObjectItem(o, "simulated"));   /* a real result never says simulated */
+    cJSON_Delete(o);
+
+    hook_mode = 1;                                 /* the probe succeeded: not blocked, nothing to name */
+    o = ask(&a, "ATTACK raise_prio");
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "blocked")));
+    CHECK(!cJSON_HasObjectItem(o, "errno"));
+    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(o, "error")->valuestring, "NONE") == 0);
+    cJSON_Delete(o);
+
+    hook_mode = 2;                                 /* could not run: an error, never a fake "blocked" */
+    o = ask(&a, "ATTACK kill_safety");
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(strstr(cJSON_GetObjectItemCaseSensitive(o, "error")->valuestring, "no pid file") != NULL);
+    CHECK(!cJSON_HasObjectItem(o, "blocked"));
+    cJSON_Delete(o);
+    CHECK(hook_calls == 3);
+
+    o = ask(&a, "ATTACK nuke");                    /* a bad request never reaches the hook */
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    cJSON_Delete(o);
+    CHECK(hook_calls == 3);
+}
+
 static void test_keepalive_disarm(void)
 {
     static const ag_backend_t be = { .telem = fake_telem, .drive = ka_drive, .estop = fake_estop,
@@ -1019,6 +1089,8 @@ int main(void)
     RUN(test_tick_late);
     RUN(test_proto_attack);
     RUN(test_agentd_attack_sim);
+    RUN(test_errno_name);
+    RUN(test_agentd_attack_real);
     RUN(test_keepalive_disarm);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

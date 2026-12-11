@@ -49,7 +49,7 @@ qnx-check:
 ARCH    ?= x86_64
 QCC      = qcc -Vgcc_nto$(ARCH)
 QB       = build/qnx-$(ARCH)
-qnx: $(QB)/cpu_hog $(QB)/safety_ctrl
+qnx: $(QB)/cpu_hog $(QB)/safety_ctrl $(QB)/agentd
 
 $(QB)/cpu_hog: target/qnx/cpu_hog.c
 	@mkdir -p $(QB)
@@ -63,6 +63,13 @@ $(QB)/safety_ctrl: $(SAFETY_SRC) $(HDRS)
 	@mkdir -p $(QB)
 	$(QCC) -std=c11 -Wall -Wextra -O2 -D_QNX_SOURCE -Iinclude -Itarget/core -Itarget/third_party \
 	    -o $@ $(SAFETY_SRC) -lslog2 -lm
+
+AGENTD_SRC = target/qnx/agentd.c target/core/agentd_core.c target/core/proto_line.c \
+             target/core/server.c target/core/events.c target/third_party/cJSON.c
+$(QB)/agentd: $(AGENTD_SRC) $(HDRS)
+	@mkdir -p $(QB)
+	$(QCC) -std=c11 -Wall -Wextra -O2 -D_QNX_SOURCE -Iinclude -Itarget/core -Itarget/third_party \
+	    -o $@ $(AGENTD_SRC) -lsocket -lslog2 -lm
 
 clean:
 	rm -rf build
