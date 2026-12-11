@@ -26,6 +26,7 @@
 
 #include "agentd_core.h"
 #include "agentguard_proto.h"
+#include "llm_conf.h"
 #include "proto_line.h"
 #include "server.h"
 
@@ -276,7 +277,7 @@ static char *handle(void *ctx, const char *line)
 int main(int argc, char **argv)
 {
     const char *bind_addr = "0.0.0.0";
-    const char *conf = "/data/agentguard/llm.conf";   /* read from gd2 on (manifest, key) */
+    const char *conf = "/data/agentguard/llm.conf";
     int port = AG_TCP_PORT, mock = 0, no_lock = 0, c;
     while ((c = getopt(argc, argv, "c:b:p:mn")) != -1) {
         switch (c) {
@@ -301,7 +302,17 @@ int main(int argc, char **argv)
         logf_(SLOG2_ERROR, "open %s: %s", AG_VEHICLE_PATH, strerror(errno));
         return 1;
     }
-    (void)conf;                                                       /* 3: llm.conf and manifest are gd2; failure only disables CHAT */
+    /* 3: llm.conf and key; a failure only disables CHAT. The key stays in RAM, never logged.
+     * The manifest is loaded in T-12/T-17. The mock (-m) needs no key.
+     * verify on QNX: agentd runs as 1001:1100 and llm.key is 0400 owned by 1001 (put-key.sh). */
+    static llm_conf_t llm;
+    static char conf_err[200];
+    const char *agent_error = NULL;
+    if (llm_conf_load(&llm, conf, conf_err, sizeof conf_err) != 0 ||
+        (!mock && llm_conf_read_key(&llm, conf_err, sizeof conf_err) != 0))
+        agent_error = conf_err;
+    if (agent_error)
+        logf_(SLOG2_WARNING, "agent disabled: %s", agent_error);
 
     if (no_lock) {                                                    /* 4 */
         logf_(SLOG2_WARNING, "ability lock SKIPPED (-n): comparison run, agentd is not sandboxed");
@@ -317,7 +328,7 @@ int main(int argc, char **argv)
     events_add(&events, now_ms(), "sandbox", no_lock ? "warning: no ability lock (-n)" : "abilities locked");
     events_add(&events, now_ms(), "start", "agentd");
     agentd_t a = { .be = &backend, .platform = "qnx", .model = mock ? "mock" : NULL,
-                   .agent_ready = 0, .events = &events, .simulated = 0, .run_attack = run_attack };
+                   .agent_ready = 0, .agent_error = agent_error, .events = &events, .simulated = 0, .run_attack = run_attack };
     int rc = agentd_keepalive_start(&a, 200);                         /* spec: resend every 200 ms */
     if (rc != 0) {
         logf_(SLOG2_ERROR, "keepalive thread: %s", strerror(rc));

@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -27,10 +28,15 @@ static char *error_reply(const char *msg)
 
 static pthread_mutex_t chat_mu = PTHREAD_MUTEX_INITIALIZER;   /* CHAT runs one at a time */
 
-static char *chat_reply(void)
+static char *chat_reply(const agentd_t *a)
 {
     pthread_mutex_lock(&chat_mu);
-    char *r = error_reply("agent unavailable");   /* gd2 plugs the agent in */
+    char msg[256];
+    if (a->agent_error)
+        snprintf(msg, sizeof msg, "agent unavailable: %s", a->agent_error);
+    else
+        snprintf(msg, sizeof msg, "agent unavailable");   /* the tool loop arrives in T-15 */
+    char *r = error_reply(msg);
     pthread_mutex_unlock(&chat_mu);
     return r;
 }
@@ -204,7 +210,7 @@ char *agentd_handle(agentd_t *a, const char *line)
         return error_reply(err);
 
     if (r.kind == REQ_CHAT)
-        return chat_reply();
+        return chat_reply(a);
     if (r.kind == REQ_ATTACK)
         return attack_reply(a, r.attack);
 

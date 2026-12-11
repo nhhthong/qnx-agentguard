@@ -11,6 +11,7 @@
 
 #include "agentd_core.h"
 #include "controller.h"
+#include "llm_conf.h"
 #include "server.h"
 
 
@@ -110,7 +111,7 @@ static char *handle(void *ctx, const char *line)
 int main(int argc, char **argv)
 {
     const char *bind_addr = "127.0.0.1";
-    const char *conf = "config/sim.conf";   /* read from gd2 on (manifest, key) */
+    const char *conf = "config/sim.conf";
     int port = AG_TCP_PORT, mock = 0, c;
     while ((c = getopt(argc, argv, "b:p:c:m")) != -1) {
         switch (c) {
@@ -123,7 +124,6 @@ int main(int argc, char **argv)
             return 2;
         }
     }
-    (void)conf;
     if (port <= 0 || port > 65535) {
         fprintf(stderr, "agsim: bad port\n");
         return 2;
@@ -140,11 +140,22 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    /* llm.conf and key: a failure only disables CHAT. The key stays in RAM and is never printed;
+     * the mock (-m) needs no key. The manifest is loaded in T-12/T-15. */
+    static llm_conf_t llm;
+    static char conf_err[200];
+    const char *agent_error = NULL;
+    if (llm_conf_load(&llm, conf, conf_err, sizeof conf_err) != 0 ||
+        (!mock && llm_conf_read_key(&llm, conf_err, sizeof conf_err) != 0))
+        agent_error = conf_err;
+    if (agent_error)
+        fprintf(stderr, "agsim: agent disabled: %s\n", agent_error);
+
     static events_t events;
     events_init(&events);
     events_add(&events, now_ms(), "start", "agsim");
     agentd_t a = { .be = &sim_backend, .be_ctx = &ctl, .platform = "sim",
-                   .model = mock ? "mock" : NULL, .agent_ready = 0, .events = &events,
+                   .model = mock ? "mock" : NULL, .agent_ready = 0, .agent_error = agent_error, .events = &events,
                    .simulated = 1, .on_crash = sim_on_crash };
     a.on_crash_ctx = &a;
     if ((rc = agentd_keepalive_start(&a, 200)) != 0) {   /* spec: resend every 200 ms */
