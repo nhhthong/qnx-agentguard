@@ -4,12 +4,12 @@
 **Parent:** gd2-llm
 **Requirements:** R2.5, R7.5, R4.5
 **Blocked by:** T-11, T-15, T-16
-**Status:** in-review
+**Status:** done
 **Tracker:** #35
 **New infrastructure:** none
 **Files:** target/qnx/agentd.c, Makefile, target/tests/qnx_stubs/, README.md
 **Proof:** `make test` and `make qnx-check` pass with the new core files; `grep "verify on QNX"` finds tags on regcomp, the OpenSSL link and the mock-flag check; README result tables still read `pending`
-**Step:** deliver
+**Step:** close
 **Base:** main @ 8ffeb98
 **Baseline:** `make test`: 1050 checks, 0 failures; 54 passed. `make qnx-check` ok
 
