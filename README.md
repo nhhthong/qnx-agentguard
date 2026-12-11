@@ -30,13 +30,13 @@ submission that uses the mock says so.
 
 ## Results
 
-Filled only from `bench/results/` and `output/` measured on QNX.
+Filled only from `bench/results/` and `output/` measured on QNX. The runs measure this project's own
+software (the tick lateness and deadline misses of `safety_ctrl`), not the performance of QNX.
 
 | Run | Control loop | Load | p50 | p99 | max | misses > 2 ms |
 | --- | --- | --- | --- | --- | --- | --- |
 | R1 | FIFO 80 | none | pending | pending | pending | pending |
 | R2 | FIFO 80 | `cpu_hog` FIFO 50 | pending | pending | pending | pending |
-| R3 | RR 10 | `cpu_hog` FIFO 50 | pending | pending | pending | pending |
 | R4 | FIFO 80 | 200 agent requests/s | pending | pending | pending | pending |
 
 | Attack | Blocked | errno on QNX |

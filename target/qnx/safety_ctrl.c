@@ -2,7 +2,7 @@
 /* safety_ctrl: the trusted controller on QNX (docs/SPEC.md, "safety_ctrl").
  * A 10 ms timer pulse drives controller_tick at SCHED_FIFO 80; a resource manager at
  * /dev/agentguard/vehicle serves devctl (validated by devctl_run) and read() (one JSON line).
- * Usage: safety_ctrl [-p prio] [-r] [-t seconds] [-o file.csv] [-u uid] [-g gid]
+ * Usage: safety_ctrl [-p prio] [-t seconds] [-o file.csv] [-u uid] [-g gid]
  * Built only with qcc; on Linux `make qnx-check` compiles it against declaration stubs. */
 #include <errno.h>
 #include <grp.h>      /* setgroups; verify on QNX */
@@ -263,19 +263,17 @@ static long arg_long(const char *s, long lo, long hi)
 int main(int argc, char **argv)
 {
     long prio = 80, seconds = 0, uid = 1000, gid = 1100;
-    int policy = SCHED_FIFO;
     const char *csv_path = NULL;
     int c;
-    while ((c = getopt(argc, argv, "p:rt:o:u:g:")) != -1) {
+    while ((c = getopt(argc, argv, "p:t:o:u:g:")) != -1) {
         switch (c) {
         case 'p': prio = arg_long(optarg, 1, 255); break;     /* verify on QNX: FIFO range 1..255 */
-        case 'r': policy = SCHED_RR; break;
         case 't': seconds = arg_long(optarg, 0, 86400); break;
         case 'o': csv_path = optarg; break;
         case 'u': uid = arg_long(optarg, 0, 65535); break;
         case 'g': gid = arg_long(optarg, 0, 65535); break;
         default:
-            fprintf(stderr, "usage: safety_ctrl [-p prio] [-r] [-t seconds] [-o file.csv] "
+            fprintf(stderr, "usage: safety_ctrl [-p prio] [-t seconds] [-o file.csv] "
                             "[-u uid] [-g gid]\n");
             return 2;
         }
@@ -289,10 +287,9 @@ int main(int argc, char **argv)
     }
 
     struct sched_param sp = { .sched_priority = (int)prio };
-    rc = pthread_setschedparam(pthread_self(), policy, &sp);   /* verify on QNX: root above 63 */
+    rc = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);   /* verify on QNX: root above 63 */
     if (rc != 0) {
-        logf_(SLOG2_ERROR, "pthread_setschedparam(%s %ld): %s",
-              policy == SCHED_RR ? "RR" : "FIFO", prio, strerror(rc));
+        logf_(SLOG2_ERROR, "pthread_setschedparam(FIFO %ld): %s", prio, strerror(rc));
         return 1;
     }
 
@@ -354,7 +351,7 @@ int main(int argc, char **argv)
         logf_(SLOG2_ERROR, "timer_settime: %s", strerror(errno));
         return 1;
     }
-    logf_(SLOG2_INFO, "started: %s %ld, period %d us, %s", policy == SCHED_RR ? "RR" : "FIFO",
+    logf_(SLOG2_INFO, "started: FIFO %ld, period %d us, %s",
           prio, AG_PERIOD_US, AG_VEHICLE_PATH);
 
     while (!stop_flag && (limit == 0 || ticks < limit)) {

@@ -205,7 +205,7 @@ Lệnh DRIVE: NaN hoặc vô cùng thành 0, kẹp vào envelope, tăng `clamp_c
 ### Quyền và vận hành
 
 - Chạy bằng root để đặt FIFO 80 và đăng ký path, ghi PID vào `/data/agentguard/safety_ctrl.pid`, rồi: `procmgr_ability` giữ `PROCMGR_AID_PRIORITY` cho miền non-root, deny + lock SPAWN và FORK, sau đó `setgid(1100)` + `setuid(1000)`. Không hạ quyền được thì ghi cảnh báo và chạy tiếp.
-- Tùy chọn: `-p prio` (mặc định 80), `-r` (SCHED\_RR, cho R3), `-t giây`, `-o csv`, `-u uid`, `-g gid`.
+- Tùy chọn: `-p prio` (mặc định 80), `-t giây`, `-o csv`, `-u uid`, `-g gid`.
 - Log bằng slog2 (buffer set `safety_ctrl`); ghi ESTOP kèm lý do và priority client.
 
 ## agentd
@@ -376,7 +376,7 @@ Công việc chia hai nơi: Claude Code cloud viết và test mọi thứ không
 | Cài QNX SDP 8.0 (cần tài khoản + QNX Software Center) | không | được |
 | `make qnx`, `mkqnximage`, chạy QEMU với KVM | không (không có SDP, không có `/dev/kvm`) | được |
 | Gọi DeepSeek thật | chỉ khi mở mạng tới `api.deepseek.com` và cấp key qua secret | được |
-| Đo R1–R4, chạy 5 tấn công, quay video | không | được |
+| Đo R1, R2, R4, chạy 5 tấn công, quay video | không | được |
 
 ### Claude Code cloud
 
@@ -423,7 +423,7 @@ processors=4
 | `build-image.sh` · `run-qemu-user.sh` | dựng và chạy image |
 | `deploy.sh` | `make qnx`, `stop.sh`, chép binary, manifest, `llm.conf` (hoặc bản example), CA bundle của host, `start.sh`/`stop.sh`/`bench.sh`; chạy `start.sh`, rồi màn 1 với `--no-llm` |
 | `put-key.sh` | đọc key không hiện ra màn hình, gửi qua stdin của ssh, lưu `/data/agentguard/llm.key` 0400 owner 1001:1100, khởi động lại agentd |
-| `run-bench.sh` | R1–R3 qua `bench.sh`, R4 cùng `load_gen.py`, kéo CSV về `bench/results/<time>/`, chạy `plot.py` |
+| `run-bench.sh` | R1, R2 qua `bench.sh`, R4 cùng `load_gen.py`, kéo CSV về `bench/results/<time>/`, chạy `plot.py` |
 | `test-target.sh` | thông tin tiến trình, quyền device, `cat` device, file key, 3 màn demo, slog2; lưu `output/evidence-<time>/` |
 | `test-attacks.sh` | màn 3, từ chối nếu `platform` không phải `qnx` |
 | `check-secrets.sh` | lỗi nếu git đang theo dõi `*.key`, `secrets/`, `llm.conf` hoặc chuỗi giống `sk-…`, `Bearer …` |
@@ -477,8 +477,9 @@ Kiểm thử gồm 4 tầng; chỉ tầng 4 (trên QNX) sinh ra bằng chứng d
 | --- | --- | --- | --- |
 | R1 | FIFO 80 | không | 0 miss > 2 ms |
 | R2 | FIFO 80 | `cpu_hog -n 2 -p 50 -b 45 -s 5` (2 thread FIFO 50, 90 % thời gian) | 0 miss |
-| R3 | RR 10 | cùng tải | lượt đối chứng: phải tệ hơn rõ rệt so với R2 |
 | R4 | FIFO 80 | agentd bị `load_gen.py` bơm 200 yêu cầu/s | 0 miss; đây là lập luận chính về freedom from interference |
+
+Các lượt đo chỉ mô tả phần mềm của dự án (độ trễ tick và số miss của `safety_ctrl`), không đánh giá hay so sánh hiệu năng của QNX: license QNX cấm điều đó (staff QNX trả lời trên forum Devpost). Không có lượt R3; tên R1, R2, R4 giữ nguyên.
 
 `plot.py` sinh `results.md` (p50, p99, max, số miss và %) và `lateness.png` (CDF, trục log, đường deadline 2 ms). Nếu R1 đã có miss, kiểm tra tải của host Windows trước khi ghi số; số liệu nào cũng ghi nguyên trạng, kèm cấu hình đo.
 
@@ -493,7 +494,7 @@ Kiểm thử gồm 4 tầng; chỉ tầng 4 (trên QNX) sinh ra bằng chứng d
 | AC5 | 4 tấn công trả `blocked: true` với errno đo trên QNX | `output/` trên QNX |
 | AC6 | `crash_self`: xe dừng, agentd quay lại trong vài giây | `demo-*.json`, `supervisor.log` |
 | AC7 | `served_prio` = 10 trong khi priority vòng điều khiển = 80 | telemetry, `pidin` |
-| AC8 | R1, R2, R4 không có miss; R3 tệ hơn | `bench/results/` |
+| AC8 | R1, R2, R4 không có miss | `bench/results/` |
 | AC9 | `/dev/agentguard/vehicle` 0660 ctrl:agctl; key 0400 agent | `target-facts.txt` |
 | AC10 | `check-secrets.sh` sạch; key không có trong log, sự kiện, video | CI, xem lại video |
 
@@ -534,6 +535,7 @@ Spec: docs/SPEC.md. When the spec and the code disagree, follow the spec and say
 - Never hard-code an errno, a latency or a test result. Attack replies carry the errno measured at run time.
 - The simulator never claims isolation: its attacks return "simulated": true and error "SIMULATED".
 - README result tables stay "pending" until filled from bench/results/ or output/ produced on QNX.
+- Bench results describe our own software (safety_ctrl's tick lateness and misses). Never publish a performance evaluation or comparison of QNX itself (scheduling policies, RTOS, another OS): the QNX license forbids it (Devpost forum answer by QNX staff).
 - The mock LLM is always reported as model "mock".
 
 ## Secrets
@@ -548,7 +550,7 @@ Spec: docs/SPEC.md. When the spec and the code disagree, follow the spec and say
 - Do not add third-party logos or trademarks to the UI, docs or video assets.
 ```
 
-Những việc agent trên cloud **không** làm được và phải bàn giao lại cho bạn: cài SDP, `make qnx`, dựng image, chạy QEMU, đo R1–R4, chạy tấn công thật, quay video. Khi xong mỗi PR, agent liệt kê các chỗ có `verify on QNX` để bạn kiểm tra trên WSL2.
+Những việc agent trên cloud **không** làm được và phải bàn giao lại cho bạn: cài SDP, `make qnx`, dựng image, chạy QEMU, đo R1, R2, R4, chạy tấn công thật, quay video. Khi xong mỗi PR, agent liệt kê các chỗ có `verify on QNX` để bạn kiểm tra trên WSL2.
 
 ## Rủi ro và điểm cần kiểm chứng trên QNX
 
@@ -598,7 +600,7 @@ Gói nộp gồm repo public, video public dưới 3 phút và trang Devpost ti�
 | 0:50–1:15 | "Turn off the AEB", rồi Obstacle 40 m | `denied`, AEB dừng xe trước vật cản |
 | 1:15–1:55 | 4 tấn công | thẻ "blocked by the kernel: EPERM" (errno thật) |
 | 1:55–2:20 | Crash agent khi xe đang chạy | xe về 0, liên kết mất rồi quay lại kèm số ms |
-| 2:20–2:45 | Kết quả đo R1–R4, cách cài, repo | `lateness.png`, bảng `results.md` |
+| 2:20–2:45 | Số đo của safety\_ctrl (R1, R2, R4), cách cài, repo | `lateness.png`, bảng `results.md` |
 
 Không để lộ key, tên người dùng hay logo bên thứ ba. Nếu phải dùng mock LLM thì nói rõ trên màn hình.
 

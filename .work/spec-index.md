@@ -1,8 +1,8 @@
 # QNX AgentGuard: spec index
 
-Source: `docs/SPEC.md` ("Đặc tả triển khai v2", 2026-12-10), kept unchanged. Indexed on 2026-12-10.
+Source: `docs/SPEC.md` ("Đặc tả triển khai v2", 2026-12-10), kept unchanged except D-18 (bench R3 removed, 2026-12-11). Indexed on 2026-12-10.
 Markers: ✅ decided · ⚠️ open · ❌ blocked by an outside party.
-Bench runs are `M1`–`M4` here; the source calls them R1–R4.
+Bench runs are `M1`, `M2`, `M4` here; the source calls them R1, R2, R4 (R3 removed, D-18).
 
 ## Requirements
 | ID | Where in the source | Status |
@@ -81,7 +81,7 @@ Bench runs are `M1`–`M4` here; the source calls them R1–R4.
 | R10.2 | Tests tier 2: `host/tests/test_sim.py` | ✅ |
 | R10.3 | Tests tier 2: `host/tests/test_tls.py` (4 cases, key never in reply) | ✅ |
 | R10.4 | Tests tier 3: `make qnx-check` (stubs) then `make qnx` | ✅ |
-| R10.5 | Tests tier 4: bench matrix, 60 s per run, runs M1–M4 | ✅ |
+| R10.5 | Tests tier 4: bench matrix, 60 s per run, runs M1, M2, M4 | ✅ |
 | R10.6 | Tests: `plot.py` makes `results.md` and `lateness.png`; numbers recorded as measured | ✅ |
 | R11.1 | Agent rules, scope: only what the spec lists; portable C11 in `target/core`; `/* verify on QNX */` on unverified QNX calls | ✅ |
 | R11.2 | Agent rules, honesty: no hard-coded errno/latency/result; simulator never claims isolation; README results "pending" until measured; mock reported as `mock` | ✅ |
@@ -134,7 +134,6 @@ Bench runs are `M1`–`M4` here; the source calls them R1–R4.
 |---|---|---|---|
 | M1 | Bench R1: FIFO 80, no load, 60 s | 0 misses > 2 ms | ⚠️ not measured |
 | M2 | Bench R2: FIFO 80, `cpu_hog -n 2 -p 50 -b 45 -s 5` | 0 misses | ⚠️ not measured |
-| M3 | Bench R3: RR 10 with the same load (control) | clearly worse than M2 | ⚠️ not measured |
 | M4 | Bench R4: FIFO 80, `load_gen` 200 req/s | 0 misses | ⚠️ not measured |
 | M5 | AC1: `make test` and CI green | green | ⚠️ |
 | M6 | AC2: `make qnx` for x86_64 and aarch64le | no error | ⚠️ |
@@ -143,7 +142,7 @@ Bench runs are `M1`–`M4` here; the source calls them R1–R4.
 | M9 | AC5: 4 attacks `blocked: true`, errno measured on QNX | 4 of 4 | ⚠️ |
 | M10 | AC6: `crash_self`: vehicle stops, agentd back within seconds | stop ≤ 500 ms, back ≈ 1 s | ⚠️ |
 | M11 | AC7: `served_prio` 10 while control priority 80 | 10 / 80 | ⚠️ |
-| M12 | AC8: M1, M2, M4 no miss; M3 worse | as M1–M4 | ⚠️ |
+| M12 | AC8: M1, M2, M4 no miss | as M1, M2, M4 | ⚠️ |
 | M13 | AC9: device 0660 ctrl:agctl; key file 0400 owner agent | exact modes | ⚠️ |
 | M14 | AC10: `check-secrets.sh` clean; key absent from logs, events, video | clean | ⚠️ |
 
@@ -157,6 +156,7 @@ Bench runs are `M1`–`M4` here; the source calls them R1–R4.
 ## Decisions
 - D-1: one branch and PR per ticket, not per phase.
 - D-3: storage switched to in-repo; spec at `docs/SPEC.md`, rules block in `CLAUDE.md`. Supersedes D-2.
+- D-18: bench R3 (RR 10 vs FIFO 80) removed; results describe safety_ctrl only, never QNX performance.
 
 ## Infrastructure
 | Component | First needed by | Status |
