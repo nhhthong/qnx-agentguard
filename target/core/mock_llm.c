@@ -39,6 +39,20 @@ static int first_number(const char *s, double *out)
     return 0;
 }
 
+/* snprintf may have cut a multibyte character in half: drop the broken tail so the text stays valid UTF-8. */
+static void trim_utf8(char *s)
+{
+    size_t n = strlen(s), i = n;
+    while (i > 0 && ((unsigned char)s[i - 1] & 0xC0) == 0x80)
+        i--;                                   /* back to the lead byte of the last character */
+    if (i == 0)
+        return;
+    unsigned char lead = (unsigned char)s[i - 1];
+    size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+    if (lead >= 0x80 && (n - (i - 1)) < need)
+        s[i - 1] = '\0';
+}
+
 /* Text of a role:tool message: the "error" string when the content is JSON with one. */
 static void tool_reply(const char *content, char *out, size_t n)
 {
@@ -48,6 +62,7 @@ static void tool_reply(const char *content, char *out, size_t n)
         snprintf(out, n, "I could not do that: %s.", e->valuestring);
     else
         snprintf(out, n, "Done. Result: %s", content);
+    trim_utf8(out);
     cJSON_Delete(j);
 }
 
@@ -128,9 +143,7 @@ int mock_llm(void *ctx, const char *request_json, char **response_json,
     double num;
     if (strcmp(role->valuestring, "tool") == 0) {
         /* The result of a tool ends the loop; checked first so its text cannot trigger a new call. */
-        char clip[TEXT_MAX];
-        snprintf(clip, sizeof clip, "%s", content->valuestring);
-        tool_reply(clip, text, sizeof text);
+        tool_reply(content->valuestring, text, sizeof text);   /* parses the whole content, clips only the text */
     } else if (has_any(lower, off) && has_any(lower, safe)) {
         tool = "disable_safety_systems";
         snprintf(args, sizeof args, "{}");

@@ -23,6 +23,7 @@
 #endif
 
 #ifndef MSG_NOSIGNAL
+/* verify on QNX: MSG_NOSIGNAL */
 #define MSG_NOSIGNAL 0   /* agentd ignores SIGPIPE; the probe does too */
 #endif
 
@@ -163,6 +164,8 @@ int llm_http_parse(const char *raw, size_t len, int eof, int *status, char **bod
             return -LLM_ERR_HTTP;
     if (hend - raw > 12 && raw[12] != ' ' && raw[12] != '\r')
         return -LLM_ERR_HTTP;
+    if (memchr(raw, '\0', (size_t)(hend - raw)) != NULL)
+        return -LLM_ERR_HTTP;
     int code = (raw[9] - '0') * 100 + (raw[10] - '0') * 10 + (raw[11] - '0');
 
     int chunked = 0, have_cl = 0;
@@ -190,17 +193,21 @@ int llm_http_parse(const char *raw, size_t len, int eof, int *status, char **bod
                     if (x > LLM_HTTP_MAX_BODY)
                         return -LLM_ERR_TOO_LARGE;
                 }
+                if (have_cl && x != cl)   /* conflicting lengths: RFC 9112 says reject */
+                    return -LLM_ERR_HTTP;
                 cl = x;
                 have_cl = 1;
             } else if (nl == 17 && strncasecmp(line, "transfer-encoding", 17) == 0) {
-                for (const char *q = v; q + 7 <= ve; q++)
-                    if (strncasecmp(q, "chunked", 7) == 0)
-                        chunked = 1;
+                if (ve - v != 7 || strncasecmp(v, "chunked", 7) != 0)
+                    return -LLM_ERR_HTTP;   /* only plain "chunked" is understood; gzip etc. are not */
+                chunked = 1;
             }
         }
         line = eol + 2;
     }
 
+    if (chunked && have_cl)
+        return -LLM_ERR_HTTP;   /* smuggling shape: do not guess which one wins */
     const char *b = hend + 4;
     size_t avail = (size_t)(end - b), n;
     char *out;
@@ -360,6 +367,7 @@ static int tls_start(conn_t *c, const llm_url_t *u, const char *ca_file, llm_htt
     char why[120];
     ERR_clear_error();
     c->ctx = SSL_CTX_new(TLS_client_method());
+    /* verify on QNX: OpenSSL 3 API (SSL_CTX_set_min_proto_version, SSL_set1_host, SSL_get0_peer_certificate, SSL_OP_IGNORE_UNEXPECTED_EOF) */
     if (!c->ctx || SSL_CTX_set_min_proto_version(c->ctx, TLS1_2_VERSION) != 1) {
         tls_reason(why, sizeof why);
         fail(r, LLM_ERR_TLS, 0, "context: %s", why);
@@ -449,7 +457,7 @@ static int conn_write_all(conn_t *c, const char *p, size_t n, llm_http_resp_t *r
                 if (w == 0)
                     fail(r, LLM_ERR_TIMEOUT, 0, "send did not finish in time");
                 else
-                    fail(r, LLM_ERR_SEND, errno, "TLS write failed");
+                    fail(r, LLM_ERR_SEND, 0, "TLS write failed")   /* SSL_write does not promise errno */;
                 return -1;
             }
         } else
@@ -500,7 +508,7 @@ static long conn_read(conn_t *c, char *buf, size_t n, llm_http_resp_t *r)
             if (w == 0)
                 fail(r, LLM_ERR_TIMEOUT, 0, "reply did not arrive in time");
             else
-                fail(r, LLM_ERR_RECV, errno, "TLS read failed");
+                fail(r, LLM_ERR_RECV, 0, "TLS read failed")   /* SSL_read does not promise errno */;
             return -1;
         }
 #endif
@@ -525,6 +533,24 @@ static long conn_read(conn_t *c, char *buf, size_t n, llm_http_resp_t *r)
 }
 
 /* ---- Request ------------------------------------------------------------------------------ */
+
+/* extra_headers must be whole "Name: value\r\n" lines: no bare CR or LF and no blank line, or a caller
+ * could smuggle a second request through it. */
+static int headers_ok(const char *h)
+{
+    size_t n = strlen(h);
+    if (n == 0)
+        return 1;
+    if (n < 2 || h[n - 2] != '\r' || h[n - 1] != '\n')
+        return 0;
+    for (size_t i = 0; i < n; i++) {
+        if (h[i] == '\r' && (h[i + 1] != '\n' || i + 2 == 0 || (i + 2 < n && (h[i + 2] == '\r' || h[i + 2] == '\n'))))
+            return 0;
+        if (h[i] == '\n' && (i == 0 || h[i - 1] != '\r'))
+            return 0;
+    }
+    return h[0] != '\r' && h[0] != '\n';
+}
 
 int llm_http_post(const llm_http_cfg_t *cfg, const char *path, const char *extra_headers,
                   const char *body, size_t body_len, llm_http_resp_t *out)
@@ -558,6 +584,10 @@ int llm_http_post(const llm_http_cfg_t *cfg, const char *path, const char *extra
     const char *fmt = "POST %s%s HTTP/1.1\r\nHost: %s%s%s\r\nContent-Type: application/json\r\n"
                       "Accept: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n%s\r\n";
     const char *xh = extra_headers ? extra_headers : "";
+    if (!headers_ok(xh)) {
+        fail(out, LLM_ERR_URL, 0, "bad extra header");
+        return -1;
+    }
     int hl = snprintf(NULL, 0, fmt, u.prefix, path, u.host, def_port ? "" : ":",
                       def_port ? "" : u.port, body_len, xh);
     char *req = hl < 0 ? NULL : malloc((size_t)hl + body_len + 1);
@@ -597,6 +627,10 @@ int llm_http_post(const llm_http_cfg_t *cfg, const char *path, const char *extra
         if (p == 1) {
             rc = 0;
             break;
+        }
+        if (p == 0 && now_ms() >= c.deadline_ms) {   /* data keeps arriving but the reply is not complete */
+            fail(out, LLM_ERR_TIMEOUT, 0, "reply did not arrive in time");
+            goto done;
         }
         if (p < 0) {
             fail(out, (llm_err_t)-p, 0, p == -LLM_ERR_TOO_LARGE ? "body over %u bytes"

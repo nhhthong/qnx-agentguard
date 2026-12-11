@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define LINE_MAX_  1024        /* longer lines are an error */
@@ -129,7 +130,7 @@ static const char *apply(llm_conf_t *c, int k, const char *v)
     return "unknown key";
 }
 
-int llm_conf_parse(llm_conf_t *c, const char *text, char *err, size_t errlen)
+static int parse_inplace(llm_conf_t *c, const char *text, char *err, size_t errlen)
 {
     llm_conf_defaults(c);
     int seen[K_COUNT] = { 0 };
@@ -184,11 +185,38 @@ int llm_conf_parse(llm_conf_t *c, const char *text, char *err, size_t errlen)
     return 0;
 }
 
+/* A bad line fails the whole load, and then nothing of the half-read file is left in c. */
+int llm_conf_parse(llm_conf_t *c, const char *text, char *err, size_t errlen)
+{
+    int rc = parse_inplace(c, text, err, errlen);
+    if (rc != 0)
+        llm_conf_defaults(c);
+    return rc;
+}
+
+/* Opens a regular file without blocking on a FIFO or device that has no writer. */
+static int open_regular(const char *path)
+{
+    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0)
+        return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        errno = EINVAL;
+        return -1;
+    }
+    return fd;
+}
+
 int llm_conf_load(llm_conf_t *c, const char *path, char *err, size_t errlen)
 {
     llm_conf_defaults(c);
-    FILE *f = fopen(path, "r");
+    int cfd = open_regular(path);
+    FILE *f = cfd >= 0 ? fdopen(cfd, "r") : NULL;
     if (!f) {
+        if (cfd >= 0)
+            close(cfd);
         snprintf(err, errlen, "cannot read %s: %s", path, strerror(errno));
         return -1;
     }
@@ -225,9 +253,10 @@ int llm_conf_read_key(llm_conf_t *c, char *err, size_t errlen)
     ag_wipe(c->api_key, sizeof c->api_key);
     if (!c->api_key_file[0])
         return 0;                                 /* spec: empty api_key_file = no key */
-    int fd = open(c->api_key_file, O_RDONLY);
+    /* The messages below never quote api_key_file: a key pasted there by mistake must not reach a reply or log. */
+    int fd = open_regular(c->api_key_file);
     if (fd < 0) {
-        snprintf(err, errlen, "cannot read key file %s: %s", c->api_key_file, strerror(errno));
+        snprintf(err, errlen, "cannot read key file: %s", errno == EINVAL ? "not a regular file" : strerror(errno));
         return -1;
     }
     /* read() straight into the struct: no stdio buffer keeps a copy of the key. */
@@ -271,7 +300,7 @@ int llm_conf_read_key(llm_conf_t *c, char *err, size_t errlen)
     }
     if (why) {
         ag_wipe(c->api_key, sizeof c->api_key);
-        snprintf(err, errlen, "%s: %s", why, c->api_key_file);
+        snprintf(err, errlen, "%s", why);
         return -1;
     }
     return 0;

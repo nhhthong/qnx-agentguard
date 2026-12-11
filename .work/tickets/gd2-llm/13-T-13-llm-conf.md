@@ -59,3 +59,7 @@ ASK: key format? -> leading/trailing whitespace trimmed; any other byte outside 
 Kept: `agent_ready` stays false and PING `model` is unchanged (`mock` or null) until the loop lands in T-15.
 Kept: the manifest is not loaded here (T-12 parses it, T-15/T-17 wire it).
 verify on QNX: agentd (1001:1100) can read `/data/agentguard/llm.key` 0400 owned by 1001 (comment in `target/qnx/agentd.c` step 3).
+
+Review (/review-code, after merge; Standards, Spec, Impact, Adversary opus):
+- Fixed: a key pasted into `api_key_file` was quoted in the CHAT reply and stderr: error texts no longer contain the path; a FIFO as key file (or `-c`) hung startup: files are opened non-blocking and must be regular; a failed parse left earlier lines applied: now back to defaults.
+- Noted: value ranges (timeout_s 1-3600, temperature 0-2, max_tool_calls 1-64), duplicate-key rejection and the `llm_conf` file name (spec tree says `config.{h,c}`) are choices beyond the spec; `-m` with a bad conf still sets `agent_error` (T-15 decides); agsim's default conf path is relative to the working directory.
