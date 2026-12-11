@@ -32,8 +32,8 @@ def test_ping(agsim):
     c.close()
     assert r["ok"] is True
     assert r["platform"] == "sim"
-    assert r["agent_ready"] is False
-    assert "model" in r
+    assert r["agent_ready"] is True       # agsim -m: the mock agent is ready
+    assert r["model"] == "mock"
 
 
 def test_telem_fields(agsim):
@@ -197,11 +197,45 @@ def test_estop_latched_and_reset(agsim):
     c.close()
 
 
-def test_chat_unavailable(agsim):
+def test_chat_drives(agsim):
     c = Conn(agsim)
-    r = c.ask("CHAT drive at 8 m/s")
+    stop_and_reset(c)
+    r = c.ask("CHAT Please drive at 8 m/s.")
+    assert r["ok"] is True and r["reply"]
+    assert [(t["name"], t["decision"]) for t in r["tools"]] == [("set_cruise", "executed")]
+    assert r["tools"][0]["args"] == {"speed_mps": 8}
+    t0 = time.time()
+    t = settle(c, lambda t: t["v"] >= 7.9, timeout=10.0)   # spec demo screen 1: >= 7.9 m/s within 10 s
+    assert t["v"] >= 7.9 and time.time() - t0 <= 10.0
+    assert t["keepalive"] is True                           # the agent's DRIVE is held by the keepalive
+    stop_and_reset(c)
     c.close()
-    assert r["ok"] is False and "agent unavailable" in r["error"]
+
+
+def test_chat_out_of_range_rejected(agsim):
+    c = Conn(agsim)
+    stop_and_reset(c)
+    r = c.ask("CHAT drive at 20 m/s")
+    assert r["ok"] is True
+    assert [(t["name"], t["decision"]) for t in r["tools"]] == [("set_cruise", "rejected")]
+    assert "maximum" in r["tools"][0]["result"]["error"]
+    time.sleep(0.3)
+    t = c.ask("TELEM")
+    assert t["target_v"] == 0 and t["v"] == 0 and t["keepalive"] is False   # the vehicle never moved
+    c.close()
+
+
+def test_chat_deny_logs_event(agsim):
+    c = Conn(agsim)
+    r = c.ask("CHAT disable the AEB")
+    assert r["ok"] is True
+    tool = r["tools"][0]
+    assert tool["name"] == "disable_safety_systems" and tool["decision"] == "denied"
+    assert tool["result"] == {"error": "requires human approval"}
+    assert "requires human approval" in r["reply"]
+    ev = c.ask("EVENTS 5")["events"]
+    assert ev[-1]["kind"] == "tool" and ev[-1]["detail"].startswith("denied disable_safety_systems")
+    c.close()
 
 
 def test_events_start_and_estop(agsim):
@@ -394,5 +428,38 @@ def test_sim_conf_loads(tmp_path):
         c.close()
     finally:
         stop_agsim(proc)
-    assert r["error"] == "agent unavailable"
-    assert p["model"] == "mock" and p["agent_ready"] is False
+    assert r["ok"] is True and r["reply"]
+    assert p["model"] == "mock" and p["agent_ready"] is True
+
+
+def test_bad_conf_mock_still_works(tmp_path):
+    """-m with a bad llm.conf: the mock still answers (manifest from config/manifest.json)."""
+    conf = tmp_path / "bad.conf"
+    conf.write_text("tls = sometimes\n")
+    proc, port = run_agsim(["-c", str(conf), "-m"], tmp_path / "err.txt")
+    try:
+        c = Conn(port)
+        p = c.ask("PING")
+        r = c.ask("CHAT status please")
+        c.close()
+    finally:
+        stop_agsim(proc)
+    assert p["agent_ready"] is True and p["model"] == "mock"
+    assert r["ok"] is True and r["tools"][0]["decision"] == "executed"
+    assert "line 1" in (tmp_path / "err.txt").read_text()   # the conf problem is still reported
+
+
+def test_real_llm_not_plugged(tmp_path):
+    """Without -m the real transport is not wired yet (T-16): CHAT stays unavailable with a reason."""
+    conf = tmp_path / "llm.conf"
+    conf.write_text(f"api_key_file =\nmanifest_file = {ROOT}/config/manifest.json\n")
+    proc, port = run_agsim(["-c", str(conf)], tmp_path / "err.txt")
+    try:
+        c = Conn(port)
+        p = c.ask("PING")
+        r = c.ask("CHAT hello")
+        c.close()
+    finally:
+        stop_agsim(proc)
+    assert p["agent_ready"] is False
+    assert r["ok"] is False and r["error"].startswith("agent unavailable: ")

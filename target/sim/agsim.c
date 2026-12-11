@@ -11,7 +11,6 @@
 
 #include "agentd_core.h"
 #include "controller.h"
-#include "llm_conf.h"
 #include "server.h"
 
 
@@ -89,12 +88,12 @@ static const ag_backend_t sim_backend = { .telem = sim_telem, .drive = sim_drive
 
 #define SIM_RESTART_REFUSE_MS 1000   /* spec: new connections refused for 1 s */
 
-/* What a dying agentd loses: the keepalive resend (thread kept; a restarted agentd starts disarmed).
- * Chat history is also cleared here once CHAT exists (gd2); there is none yet. The controller keeps
- * running, so the watchdog stops the vehicle. */
+/* What a dying agentd loses: the keepalive resend (thread kept; a restarted agentd starts disarmed)
+ * and the chat history. The controller keeps running, so the watchdog stops the vehicle. */
 static void sim_die(void *arg)
 {
     agentd_keepalive_disarm(arg, SIM_RESTART_REFUSE_MS);   /* dead for as long as it refuses connections */
+    agentd_chat_clear(arg);
 }
 
 
@@ -140,23 +139,28 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    /* llm.conf and key: a failure only disables CHAT. The key stays in RAM and is never printed;
-     * the mock (-m) needs no key. The manifest is loaded in T-12/T-15. */
+    /* llm.conf, key and manifest: a failure only disables CHAT. The key stays in RAM and is never printed;
+     * the mock (-m) needs no key and survives a bad conf (manifest from config/manifest.json then). */
     static llm_conf_t llm;
-    static char conf_err[200];
-    const char *agent_error = NULL;
-    if (llm_conf_load(&llm, conf, conf_err, sizeof conf_err) != 0 ||
-        (!mock && llm_conf_read_key(&llm, conf_err, sizeof conf_err) != 0))
-        agent_error = conf_err;
-    if (agent_error)
-        fprintf(stderr, "agsim: agent disabled: %s\n", agent_error);
+    static ag_manifest_t manifest;
+    static char agent_err[200];
+    static agentd_t a;
+    int setup = agentd_agent_setup(&a, &llm, &manifest, conf, "config/manifest.json", mock,
+                                   agent_err, sizeof agent_err);
+    if (setup < 0)
+        fprintf(stderr, "agsim: agent disabled: %s\n", agent_err);
+    else if (setup > 0)
+        fprintf(stderr, "agsim: llm.conf ignored, mock agent runs on defaults: %s\n", agent_err);
 
     static events_t events;
     events_init(&events);
     events_add(&events, now_ms(), "start", "agsim");
-    agentd_t a = { .be = &sim_backend, .be_ctx = &ctl, .platform = "sim",
-                   .model = mock ? "mock" : NULL, .agent_ready = 0, .agent_error = agent_error, .events = &events,
-                   .simulated = 1, .on_crash = sim_on_crash };
+    a.be = &sim_backend;
+    a.be_ctx = &ctl;
+    a.platform = "sim";
+    a.events = &events;
+    a.simulated = 1;
+    a.on_crash = sim_on_crash;
     a.on_crash_ctx = &a;
     if ((rc = agentd_keepalive_start(&a, 200)) != 0) {   /* spec: resend every 200 ms */
         fprintf(stderr, "agsim: keepalive thread: %s\n", strerror(rc));

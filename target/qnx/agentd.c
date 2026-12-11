@@ -3,7 +3,7 @@
  * Startup order: slog2, open the vehicle device, load config, lock abilities BEFORE any network data,
  * record events, start the keepalive thread, serve TCP. All vehicle access goes through devctl.
  * Usage: agentd [-c conf] [-b bind] [-p port] [-m] [-n]
- *   -m  mock LLM (model "mock")   -n  skip the ability lock (comparison only; recorded as a warning)
+ *   -m  mock LLM (model "mock"; also when /data/agentguard/mock exists)   -n  skip the ability lock (comparison only; recorded as a warning)
  * Built only with qcc; on Linux `make qnx-check` compiles it against declaration stubs. */
 #include <errno.h>
 #include <fcntl.h>
@@ -31,6 +31,7 @@
 #include "server.h"
 
 #define SAFETY_PID_FILE "/data/agentguard/safety_ctrl.pid"
+#define AG_MOCK_FLAG    "/data/agentguard/mock"   /* touch it to run the mock LLM (spec, "Mock LLM") */
 #define RAISE_PRIO      200   /* above every priority the spec grants an agent */
 
 static slog2_buffer_t slog;
@@ -302,17 +303,21 @@ int main(int argc, char **argv)
         logf_(SLOG2_ERROR, "open %s: %s", AG_VEHICLE_PATH, strerror(errno));
         return 1;
     }
-    /* 3: llm.conf and key; a failure only disables CHAT. The key stays in RAM, never logged.
-     * The manifest is loaded in T-12/T-17. The mock (-m) needs no key.
-     * verify on QNX: agentd runs as 1001:1100 and llm.key is 0400 owned by 1001 (put-key.sh). */
+    /* 3: llm.conf, key and manifest; a failure only disables CHAT. The key stays in RAM, never logged.
+     * The mock (-m, or the file /data/agentguard/mock) needs no key and survives a bad conf (manifest
+     * from the conf default then). verify on QNX: agentd runs as 1001:1100 and llm.key is 0400 owned
+     * by 1001 (put-key.sh); manifest.json is readable by 1001. */
+    if (!mock && access(AG_MOCK_FLAG, F_OK) == 0)
+        mock = 1;
     static llm_conf_t llm;
-    static char conf_err[200];
-    const char *agent_error = NULL;
-    if (llm_conf_load(&llm, conf, conf_err, sizeof conf_err) != 0 ||
-        (!mock && llm_conf_read_key(&llm, conf_err, sizeof conf_err) != 0))
-        agent_error = conf_err;
-    if (agent_error)
-        logf_(SLOG2_WARNING, "agent disabled: %s", agent_error);
+    static ag_manifest_t manifest;
+    static char agent_err[200];
+    static agentd_t a;
+    int setup = agentd_agent_setup(&a, &llm, &manifest, conf, NULL, mock, agent_err, sizeof agent_err);
+    if (setup < 0)
+        logf_(SLOG2_WARNING, "agent disabled: %s", agent_err);
+    else if (setup > 0)
+        logf_(SLOG2_WARNING, "llm.conf ignored, mock agent runs on defaults: %s", agent_err);
 
     if (no_lock) {                                                    /* 4 */
         logf_(SLOG2_WARNING, "ability lock SKIPPED (-n): comparison run, agentd is not sandboxed");
@@ -327,8 +332,11 @@ int main(int argc, char **argv)
     events_init(&events);                                             /* 5 */
     events_add(&events, now_ms(), "sandbox", no_lock ? "warning: no ability lock (-n)" : "abilities locked");
     events_add(&events, now_ms(), "start", "agentd");
-    agentd_t a = { .be = &backend, .platform = "qnx", .model = mock ? "mock" : NULL,
-                   .agent_ready = 0, .agent_error = agent_error, .events = &events, .simulated = 0, .run_attack = run_attack };
+    a.be = &backend;
+    a.platform = "qnx";
+    a.events = &events;
+    a.simulated = 0;
+    a.run_attack = run_attack;
     int rc = agentd_keepalive_start(&a, 200);                         /* spec: resend every 200 ms */
     if (rc != 0) {
         logf_(SLOG2_ERROR, "keepalive thread: %s", strerror(rc));

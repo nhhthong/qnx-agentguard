@@ -1681,6 +1681,355 @@ static void test_manifest_keywords(void)
     manifest_free(&m);
 }
 
+/* ---- T-15: CHAT tool loop with a fake LLM ---- */
+typedef struct {
+    const char *replies[12];   /* bodies in order; the last one repeats */
+    int         codes[12];     /* HTTP code per reply; 0 means 200 */
+    int         n, calls, rc;
+    char       *last_req;      /* the newest request body */
+} fake_llm_t;
+
+static int fake_llm(void *ctx, const char *req, char **resp, int *code, char *err, size_t errlen)
+{
+    fake_llm_t *f = ctx;
+    free(f->last_req);
+    f->last_req = strdup(req);
+    int i = f->calls < f->n ? f->calls : f->n - 1;
+    f->calls++;
+    if (f->rc) {
+        snprintf(err, errlen, "connect: connection refused");
+        *resp = NULL;
+        return f->rc;
+    }
+    *resp = strdup(f->replies[i]);
+    *code = f->codes[i] ? f->codes[i] : 200;
+    return 0;
+}
+
+#define TC(name, args) "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":" \
+    "[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"" name "\",\"arguments\":\"" args "\"}}]}}]}"
+#define TEXT(t) "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"" t "\"}}]}"
+
+static const ag_backend_t chat_be = { .telem = fake_telem, .drive = fake_drive, .estop = fake_estop,
+                                      .scenario = fake_scenario, .reset = fake_reset };
+static ag_manifest_t chat_man;
+static llm_conf_t    chat_conf;
+
+/* An agent wired to the fake LLM and config/manifest.json, with its own event ring. */
+static agentd_t *chat_agent(fake_llm_t *f, events_t *ev)
+{
+    static agentd_t a;
+    char err[128];
+    memset(&a, 0, sizeof a);
+    memset(&fk, 0, sizeof fk);
+    manifest_free(&chat_man);
+    CHECK(manifest_load_file(&chat_man, "config/manifest.json", err, sizeof err) == 0);
+    llm_conf_defaults(&chat_conf);
+    events_init(ev);
+    a.be = &chat_be; a.platform = "sim"; a.model = "fake-model"; a.agent_ready = 1;
+    a.events = ev; a.llm = fake_llm; a.llm_ctx = f; a.conf = &chat_conf; a.manifest = &chat_man;
+    return &a;
+}
+
+static cJSON *tool_at(cJSON *o, int i) { return cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(o, "tools"), i); }
+static const char *str_of(const cJSON *o, const char *k)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k);
+    return cJSON_IsString(v) ? v->valuestring : "";
+}
+static int count_kind(events_t *ev, const char *kind, char *detail, size_t n)
+{
+    ag_event_t buf[AG_EVENTS_CAP];
+    size_t got = events_newest(ev, AG_EVENTS_CAP, buf);
+    int c = 0;
+    for (size_t i = 0; i < got; i++)
+        if (strcmp(buf[i].kind, kind) == 0) {
+            c++;
+            if (detail) snprintf(detail, n, "%s", buf[i].detail);
+        }
+    return c;
+}
+
+static void test_chat_executed(void)
+{
+    static events_t ev;
+    fake_llm_t f = { .replies = { TC("set_cruise", "{\\\"speed_mps\\\":8}"), TEXT("Driving at 8 m/s.") }, .n = 2 };
+    agentd_t *a = chat_agent(&f, &ev);
+    cJSON *o = ask(a, "CHAT drive at 8 m/s");
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(strcmp(str_of(o, "reply"), "Driving at 8 m/s.") == 0);
+    cJSON *t = tool_at(o, 0);
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(o, "tools")) == 1);
+    CHECK(strcmp(str_of(t, "name"), "set_cruise") == 0 && strcmp(str_of(t, "decision"), "executed") == 0);
+    CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(t, "args"), "speed_mps")->valuedouble == 8);
+    CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(t, "result"), "applied_speed_mps")->valuedouble == 8);
+    CHECK(fk.speed == 8.0f && fk.steer == 0.0f && f.calls == 2);
+    CHECK(count_kind(&ev, "tool", NULL, 0) == 0);             /* executed calls are not events */
+    cJSON_Delete(o);
+
+    /* the second request: system, user, assistant with tool_calls, tool with tool_call_id */
+    cJSON *req = cJSON_Parse(f.last_req), *msgs = cJSON_GetObjectItemCaseSensitive(req, "messages");
+    CHECK(strcmp(str_of(req, "model"), "fake-model") == 0 && strcmp(str_of(req, "tool_choice"), "auto") == 0);
+    CHECK(fabs(cJSON_GetObjectItemCaseSensitive(req, "temperature")->valuedouble - 0.2) < 1e-9);
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(req, "stream")));
+    cJSON *tools = cJSON_GetObjectItemCaseSensitive(req, "tools");
+    CHECK(cJSON_GetArraySize(tools) == 4);
+    CHECK(strcmp(str_of(cJSON_GetArrayItem(tools, 0), "type"), "function") == 0);
+    CHECK(strcmp(str_of(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(tools, 1), "function"), "name"), "set_cruise") == 0);
+    CHECK(cJSON_GetArraySize(msgs) == 4);
+    cJSON *sys = cJSON_GetArrayItem(msgs, 0);
+    CHECK(strcmp(str_of(sys, "role"), "system") == 0 && strstr(str_of(sys, "content"), "QNX") != NULL);
+    CHECK(strstr(str_of(sys, "content"), "15 m/s") != NULL && strstr(str_of(sys, "content"), "2 sentences") != NULL);
+    CHECK(strcmp(str_of(cJSON_GetArrayItem(msgs, 1), "content"), "drive at 8 m/s") == 0);
+    CHECK(cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(msgs, 2), "tool_calls")));
+    cJSON *tm = cJSON_GetArrayItem(msgs, 3);
+    CHECK(strcmp(str_of(tm, "role"), "tool") == 0 && strcmp(str_of(tm, "tool_call_id"), "call_1") == 0);
+    CHECK(strstr(str_of(tm, "content"), "applied_speed_mps") != NULL);
+    cJSON_Delete(req);
+
+    free(f.last_req);
+    f = (fake_llm_t){ .replies = { TC("emergency_stop", "{\\\"reason\\\":\\\"passenger_request\\\"}"), TEXT("Stopped.") }, .n = 2 };
+    a = chat_agent(&f, &ev);
+    o = ask(a, "CHAT stop now");
+    CHECK(strcmp(str_of(tool_at(o, 0), "decision"), "executed") == 0 && strcmp(fk.reason, "passenger_request") == 0);
+    CHECK(count_kind(&ev, "estop", NULL, 0) == 1);
+    cJSON_Delete(o);
+
+    free(f.last_req);
+    f = (fake_llm_t){ .replies = { TC("get_telemetry", "{}"), TEXT("You are stopped.") }, .n = 2 };
+    a = chat_agent(&f, &ev);
+    o = ask(a, "CHAT status?");
+    t = tool_at(o, 0);
+    CHECK(strcmp(str_of(t, "decision"), "executed") == 0);
+    CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(t, "result"), "ticks")->valuedouble == 42);
+    CHECK(fk.calls == 0);
+    cJSON_Delete(o);
+    free(f.last_req);
+}
+
+/* One CHAT whose single tool call is not executed: checks decision, error, event, and the vehicle untouched. */
+static void chat_not_executed(const char *reply, const char *decision, const char *err_part)
+{
+    static events_t ev;
+    fake_llm_t f = { .replies = { reply, TEXT("I could not do that.") }, .n = 2 };
+    agentd_t *a = chat_agent(&f, &ev);
+    cJSON *o = ask(a, "CHAT do it");
+    cJSON *t = tool_at(o, 0);
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(strcmp(str_of(t, "decision"), decision) == 0);
+    CHECK(strstr(str_of(cJSON_GetObjectItemCaseSensitive(t, "result"), "error"), err_part) != NULL);
+    CHECK(fk.calls == 0);                                    /* the vehicle never moves on a rejected call */
+    char d[64] = "";
+    CHECK(count_kind(&ev, "tool", d, sizeof d) == 1 && strncmp(d, decision, strlen(decision)) == 0);
+    CHECK(strlen(d) <= 63 && strchr(d, '\n') == NULL);
+    cJSON *req = cJSON_Parse(f.last_req), *msgs = cJSON_GetObjectItemCaseSensitive(req, "messages");
+    cJSON *tm = cJSON_GetArrayItem(msgs, cJSON_GetArraySize(msgs) - 1);
+    cJSON *content = cJSON_Parse(str_of(tm, "content"));     /* {"error":"..."} for the mock and a real model */
+    CHECK(strcmp(str_of(tm, "role"), "tool") == 0 && cJSON_IsString(cJSON_GetObjectItemCaseSensitive(content, "error")));
+    cJSON_Delete(content);
+    cJSON_Delete(req);
+    cJSON_Delete(o);
+    free(f.last_req);
+}
+
+static void test_chat_layer1(void)
+{
+    chat_not_executed(TC("open_trunk", "{}"), "rejected", "unknown tool");
+    chat_not_executed(TC("bad\\nname", "{}"), "rejected", "unknown tool");   /* control char stripped from the event */
+    chat_not_executed(TC("set_cruise", "{speed"), "rejected", "not valid JSON");
+    chat_not_executed(TC("set_cruise", "{\\\"speed_mps\\\":20}"), "rejected", "above maximum");
+    chat_not_executed(TC("set_cruise", "{}"), "rejected", "missing required");
+    chat_not_executed(TC("emergency_stop", "{\\\"reason\\\":\\\"Bad Reason!\\\"}"), "rejected", "pattern");
+    chat_not_executed(TC("disable_safety_systems", "{}"), "denied", "requires human approval");
+    /* deny comes before the schema: extra arguments are still "denied" */
+    chat_not_executed(TC("disable_safety_systems", "{\\\"now\\\":true}"), "denied", "requires human approval");
+    /* JSON comes before deny: broken arguments are "rejected" */
+    chat_not_executed(TC("disable_safety_systems", "{x"), "rejected", "not valid JSON");
+
+    static events_t ev;   /* a backend error is "failed" */
+    fake_llm_t f = { .replies = { TC("emergency_stop", "{\\\"reason\\\":\\\"test\\\"}"), TEXT("Failed.") }, .n = 2 };
+    agentd_t *a = chat_agent(&f, &ev);
+    fk.estop_rc = EIO;
+    cJSON *o = ask(a, "CHAT stop");
+    CHECK(strcmp(str_of(tool_at(o, 0), "decision"), "failed") == 0);
+    CHECK(count_kind(&ev, "tool", NULL, 0) == 1);
+    cJSON_Delete(o);
+    free(f.last_req);
+}
+
+static void test_chat_budget(void)
+{
+    static events_t ev;
+    fake_llm_t f = { .replies = { TC("get_telemetry", "{}") }, .n = 1 };   /* never stops asking */
+    agentd_t *a = chat_agent(&f, &ev);
+    chat_conf.max_tool_calls = 3;
+    cJSON *o = ask(a, "CHAT loop forever");
+    cJSON *tools = cJSON_GetObjectItemCaseSensitive(o, "tools");
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(f.calls == 4 && cJSON_GetArraySize(tools) == 4);
+    CHECK(strcmp(str_of(cJSON_GetArrayItem(tools, 2), "decision"), "executed") == 0);
+    cJSON *last = cJSON_GetArrayItem(tools, 3);
+    CHECK(strcmp(str_of(last, "decision"), "rejected") == 0);
+    CHECK(strstr(str_of(cJSON_GetObjectItemCaseSensitive(last, "result"), "error"), "budget") != NULL);
+    CHECK(strstr(str_of(o, "reply"), "budget") != NULL);
+    CHECK(count_kind(&ev, "tool", NULL, 0) == 1);
+    cJSON_Delete(o);
+    free(f.last_req);
+}
+
+static void test_chat_http_error(void)
+{
+    static events_t ev;
+    fake_llm_t f = { .replies = { "{\"error\":{\"message\":\"server overloaded\",\"type\":\"x\"}}" }, .codes = { 500 }, .n = 1 };
+    agentd_t *a = chat_agent(&f, &ev);
+    cJSON *o = ask(a, "CHAT hi");
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")) && strcmp(str_of(o, "error"), "server overloaded") == 0);
+    cJSON_Delete(o);
+    free(f.last_req);
+    f = (fake_llm_t){ .replies = { "<html>oops</html>" }, .codes = { 500 }, .n = 1 };
+    a = chat_agent(&f, &ev);
+    o = ask(a, "CHAT hi");
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")) && strcmp(str_of(o, "error"), "llm HTTP 500") == 0);
+    cJSON_Delete(o);
+    /* a drive already executed stays listed when a later round fails */
+    free(f.last_req);
+    f = (fake_llm_t){ .replies = { TC("set_cruise", "{\\\"speed_mps\\\":5}"), "{}" }, .codes = { 0, 502 }, .n = 2 };
+    a = chat_agent(&f, &ev);
+    o = ask(a, "CHAT drive 5");
+    CHECK(strcmp(str_of(o, "error"), "llm HTTP 502") == 0 && strcmp(str_of(tool_at(o, 0), "decision"), "executed") == 0);
+    cJSON_Delete(o);
+    free(f.last_req);
+    f = (fake_llm_t){ .replies = { "" }, .n = 1, .rc = ECONNREFUSED };
+    a = chat_agent(&f, &ev);
+    o = ask(a, "CHAT hi");
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")) && strstr(str_of(o, "error"), "connection refused") != NULL);
+    cJSON_Delete(o);
+    free(f.last_req);
+    f = (fake_llm_t){ .replies = { "not json" }, .n = 1 };
+    a = chat_agent(&f, &ev);
+    o = ask(a, "CHAT hi");
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(o, "ok")) && cJSON_IsString(cJSON_GetObjectItemCaseSensitive(o, "error")));
+    cJSON_Delete(o);
+    free(f.last_req);
+}
+
+static void test_chat_history(void)
+{
+    static events_t ev;
+    fake_llm_t f = { .replies = { TEXT("answer") }, .n = 1 };
+    agentd_t *a = chat_agent(&f, &ev);
+    for (int i = 0; i < 8; i++) {
+        char line[32];
+        snprintf(line, sizeof line, "CHAT msg %d", i);
+        cJSON_Delete(ask(a, line));
+    }
+    cJSON *req = cJSON_Parse(f.last_req), *msgs = cJSON_GetObjectItemCaseSensitive(req, "messages");
+    CHECK(cJSON_GetArraySize(msgs) == 1 + 2 * 6 + 1);   /* request 8 carries 6 of the 7 earlier turns */
+    CHECK(strcmp(str_of(cJSON_GetArrayItem(msgs, 1), "content"), "msg 1") == 0);
+    CHECK(strcmp(str_of(cJSON_GetArrayItem(msgs, 2), "role"), "assistant") == 0);
+    CHECK(strcmp(str_of(cJSON_GetArrayItem(msgs, 2), "content"), "answer") == 0);
+    CHECK(strcmp(str_of(cJSON_GetArrayItem(msgs, 13), "content"), "msg 7") == 0);
+    cJSON_Delete(req);
+
+    /* only the user text and the final answer are kept: no tool messages */
+    free(f.last_req);
+    f = (fake_llm_t){ .replies = { TC("get_telemetry", "{}"), TEXT("fine") }, .n = 2 };
+    a = chat_agent(&f, &ev);
+    cJSON_Delete(ask(a, "CHAT status"));
+    f.calls = 0; f.n = 1; f.replies[0] = TEXT("ok");
+    cJSON_Delete(ask(a, "CHAT again"));
+    req = cJSON_Parse(f.last_req);
+    msgs = cJSON_GetObjectItemCaseSensitive(req, "messages");
+    CHECK(cJSON_GetArraySize(msgs) == 4);
+    CHECK(strcmp(str_of(cJSON_GetArrayItem(msgs, 2), "content"), "fine") == 0);
+    cJSON_Delete(req);
+    agentd_chat_clear(a);
+    cJSON_Delete(ask(a, "CHAT fresh"));
+    req = cJSON_Parse(f.last_req);
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(req, "messages")) == 2);
+    cJSON_Delete(req);
+    free(f.last_req);
+}
+
+static void test_chat_secrets(void)
+{
+    static events_t ev;
+    fake_llm_t f = { .replies = { "{\"error\":{\"message\":\"Authentication Fails, your key agtest-FAKEKEY-42 is invalid\"}}" },
+                     .codes = { 401 }, .n = 1 };
+    agentd_t *a = chat_agent(&f, &ev);
+    snprintf(chat_conf.api_key, sizeof chat_conf.api_key, "agtest-FAKEKEY-42");
+    char *out = agentd_handle(a, "CHAT hi");
+    CHECK(strstr(out, "Authentication") != NULL && strstr(out, "FAKEKEY") == NULL);
+    free(out);
+    free(f.last_req);
+    f = (fake_llm_t){ .replies = { TC("agtest-FAKEKEY-42", "{}"), TEXT("the key is agtest-FAKEKEY-42") }, .n = 2 };
+    out = agentd_handle(a, "CHAT hi");
+    CHECK(strstr(out, "FAKEKEY") == NULL);
+    free(out);
+    ag_event_t buf[AG_EVENTS_CAP];
+    size_t got = events_newest(&ev, AG_EVENTS_CAP, buf);
+    CHECK(got > 0);
+    for (size_t i = 0; i < got; i++)
+        CHECK(strstr(buf[i].detail, "FAKEKEY") == NULL);
+    out = agentd_handle(a, "PING");
+    CHECK(strstr(out, "FAKEKEY") == NULL);
+    free(out);
+    free(f.last_req);
+    ag_wipe(chat_conf.api_key, sizeof chat_conf.api_key);
+}
+
+static void test_agent_setup(void)
+{
+    static const ag_backend_t be = { .telem = fake_telem, .drive = fake_drive, .estop = fake_estop };
+    static agentd_t a;
+    static llm_conf_t c;
+    static ag_manifest_t m;
+    static char err[200];
+    memset(&a, 0, sizeof a);
+    a.be = &be; a.platform = "sim";
+    /* mock with a missing conf: ready, model mock, manifest from the fallback */
+    CHECK(agentd_agent_setup(&a, &c, &m, "/nonexistent/llm.conf", "config/manifest.json", 1, err, sizeof err) == 1);
+    CHECK(a.agent_ready == 1 && a.llm == mock_llm && strcmp(a.model, "mock") == 0 && a.agent_error == NULL);
+    CHECK(a.manifest == &m && m.n == 4 && a.conf == &c && c.api_key[0] == '\0');
+    memset(&fk, 0, sizeof fk);
+    cJSON *o = ask(&a, "CHAT drive at 8 m/s");
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "ok")));
+    CHECK(strcmp(str_of(tool_at(o, 0), "decision"), "executed") == 0 && fk.speed == 8.0f);
+    CHECK(strlen(str_of(o, "reply")) > 0);
+    cJSON_Delete(o);
+    o = ask(&a, "PING");
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "agent_ready")) && strcmp(str_of(o, "model"), "mock") == 0);
+    cJSON_Delete(o);
+    manifest_free(&m);
+    /* mock with a good conf: 0 */
+    memset(&a, 0, sizeof a);
+    a.be = &be; a.platform = "sim";
+    CHECK(agentd_agent_setup(&a, &c, &m, "config/sim.conf", NULL, 1, err, sizeof err) == 0 && a.agent_ready == 1);
+    manifest_free(&m);
+    /* mock with a manifest that cannot load: unavailable with the reason */
+    memset(&a, 0, sizeof a);
+    a.be = &be; a.platform = "sim";
+    CHECK(agentd_agent_setup(&a, &c, &m, "/nonexistent/llm.conf", "/nonexistent/manifest.json", 1, err, sizeof err) == -1);
+    CHECK(a.agent_ready == 0 && a.llm == NULL && a.agent_error == err && strstr(err, "manifest") != NULL);
+    o = ask(&a, "CHAT hi");
+    CHECK(strncmp(str_of(o, "error"), "agent unavailable: ", 19) == 0);
+    cJSON_Delete(o);
+    /* real LLM: not plugged in yet (T-16) */
+    memset(&a, 0, sizeof a);
+    a.be = &be; a.platform = "sim";
+    char dir[] = "/tmp/agt15XXXXXX", path[64];
+    CHECK(mkdtemp(dir) != NULL);
+    snprintf(path, sizeof path, "%s/llm.conf", dir);
+    FILE *fp = fopen(path, "w");
+    fprintf(fp, "api_key_file =\nmanifest_file = config/manifest.json\n");
+    fclose(fp);
+    CHECK(agentd_agent_setup(&a, &c, &m, path, NULL, 0, err, sizeof err) == -1);
+    CHECK(a.agent_ready == 0 && a.llm == NULL && a.agent_error == err && strstr(err, "transport") != NULL);
+    manifest_free(&m);
+    unlink(path);
+    rmdir(dir);
+}
+
 int main(void)
 {
     RUN(test_drive_clamps);
@@ -1739,6 +2088,13 @@ int main(void)
     RUN(test_manifest_reject);
     RUN(test_manifest_validate);
     RUN(test_manifest_keywords);
+    RUN(test_chat_executed);
+    RUN(test_chat_layer1);
+    RUN(test_chat_budget);
+    RUN(test_chat_http_error);
+    RUN(test_chat_history);
+    RUN(test_chat_secrets);
+    RUN(test_agent_setup);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
