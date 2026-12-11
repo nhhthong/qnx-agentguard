@@ -15,4 +15,6 @@ jobs:
       - run: pip install -r host/requirements.txt
       - run: scripts/check-secrets.sh
       - run: make test
+      - run: make test-tsan
+      - run: node .claude/skills/plan-tickets/check-tickets.mts .work/tickets
       - run: make qnx-check
