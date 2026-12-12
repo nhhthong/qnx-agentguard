@@ -9,8 +9,9 @@ and the kernel refuses the agent's attempts to kill the controller, raise its pr
 or spoof the brake service.
 
 A tool-calling agent can be prompt-injected, can hallucinate and can crash. The QNX microkernel turns
-each of those into a fault that is isolated, measured and logged. The full design is in
-[docs/SPEC.md](docs/SPEC.md) (Vietnamese).
+each of those into a fault that is isolated, measured and logged. How the pieces fit is in
+[docs/architecture.md](docs/architecture.md); the full design is in [docs/SPEC.md](docs/SPEC.md)
+(Vietnamese).
 
 Independent hackathon project; not affiliated with or endorsed by BlackBerry QNX.
 
@@ -94,6 +95,8 @@ software (the tick lateness and deadline misses of `safety_ctrl`), not the perfo
 | `agentd` back (ms) | pending |
 
 ## Threat model
+
+![Two QNX processes, one device, five protection layers](docs/images/architecture.svg)
 
 | Risk from the agent | What stops it | QNX mechanism or design |
 | --- | --- | --- |
