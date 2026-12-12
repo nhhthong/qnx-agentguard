@@ -48,7 +48,7 @@ typedef struct {
                                       * Must never contain the API key. NULL: no error. */
     events_t           *events;      /* NULL: nothing is recorded and EVENTS returns an empty list */
     struct agentd_keepalive *ka;  /* NULL until agentd_keepalive_start */
-    atomic_uint         stop_gen;    /* bumped by every operator ESTOP and agentd_chat_clear: a CHAT that began earlier drives no more */
+    atomic_uint         stop_gen;    /* bumped by every ESTOP (operator or agent), accepted RESET and agentd_chat_clear: a CHAT that began earlier drives no more */
     int                 simulated;   /* 1: ATTACK returns simulated results and touches no real process */
     /* Real ATTACK (simulated == 0). Returns 0 when the probe ran, else an errno and a reason in res->detail.
      * NULL: ATTACK is an error. crash_self registers the death through server_restart_after_reply. */
@@ -63,6 +63,9 @@ typedef struct {
     const llm_conf_t   *conf;        /* temperature, max_tool_calls; its api_key is masked in replies. NULL: spec defaults */
     const ag_manifest_t *manifest;   /* tools offered to the LLM and layer-1 checks; NULL: agent unavailable */
     agentd_history_t    hist;        /* guarded inside agentd_core */
+    /* Test seam: called in the CHAT tool loop right before a DRIVE tool call runs. NULL in agentd and agsim. */
+    void              (*before_tool_drive)(void *ctx);
+    void               *before_tool_drive_ctx;
 } agentd_t;
 
 /* One request line in, one malloc'd JSON reply out (no trailing newline). Never NULL. */

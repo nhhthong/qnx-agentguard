@@ -141,10 +141,19 @@ void agentd_keepalive_disarm(agentd_t *a, unsigned hold_ms)
 static void ka_lock(agentd_t *a)   { if (a->ka) pthread_mutex_lock(&a->ka->mu); }
 static void ka_unlock(agentd_t *a) { if (a->ka) pthread_mutex_unlock(&a->ka->mu); }
 
-/* DRIVE from the operator or the agent: the applied command is stored for the keepalive resend. */
-static int agent_drive(agentd_t *a, float speed, float steer, ag_drive_t *d)
+/* DRIVE from the operator or the agent: the applied command is stored for the keepalive resend.
+ * gen (the agent's, read when its CHAT began): checked under the keepalive mutex, the same one ESTOP and
+ * RESET take, so a stop lands either before (-1, nothing driven) or after (the DRIVE is undone). This needs
+ * the keepalive started (agentd and agsim exit without it); with a->ka NULL there is no mutex to share.
+ * -1 is never an errno value. Lock order: chat_mu (CHAT only), then the keepalive mutex, then the
+ * backend's own locks; nothing under the keepalive mutex takes chat_mu or hist_mu. */
+static int agent_drive(agentd_t *a, const unsigned *gen, float speed, float steer, ag_drive_t *d)
 {
     ka_lock(a);
+    if (gen && atomic_load(&a->stop_gen) != *gen) {
+        ka_unlock(a);
+        return -1;
+    }
     int rc = a->be->drive(a->be_ctx, speed, steer, d);
     if (rc == 0 && a->ka) {   /* a DRIVE from any source replaces it */
         a->ka->speed = d->applied_speed_mps;
@@ -156,10 +165,12 @@ static int agent_drive(agentd_t *a, float speed, float steer, ag_drive_t *d)
     return rc;
 }
 
-/* ESTOP from the operator or the agent. Any attempt turns keepalive off (a failed ESTOP must not keep driving). */
+/* ESTOP from the operator or the agent. Any attempt turns keepalive off (a failed ESTOP must not keep driving)
+ * and ends every CHAT begun before it, the one that asked included: no later DRIVE of it runs. */
 static int agent_estop(agentd_t *a, const char *reason)
 {
     ka_lock(a);
+    atomic_fetch_add(&a->stop_gen, 1);
     int rc = a->be->estop(a->be_ctx, reason);
     if (a->ka)
         a->ka->active = 0;
@@ -270,8 +281,6 @@ static char *run_tool_call(agentd_t *a, const cJSON *tc, int over_budget, unsign
 
     if (over_budget) {
         snprintf(err, sizeof err, "tool call budget exhausted");
-    } else if (t && t->action == AG_ACT_DRIVE && atomic_load(&a->stop_gen) != gen) {
-        snprintf(err, sizeof err, "stopped by the operator or a restart since this request began");
     } else if (!t) {
         snprintf(err, sizeof err, "unknown tool");
     } else if (!args) {
@@ -295,7 +304,9 @@ static char *run_tool_call(agentd_t *a, const cJSON *tc, int over_budget, unsign
             const cJSON *st = cJSON_GetObjectItemCaseSensitive(args, "steer_deg");
             st = cJSON_IsNumber(st) ? st : NULL;
             ag_drive_t d;
-            if ((rc = agent_drive(a, (float)sp->valuedouble, st ? (float)st->valuedouble : 0.0f, &d)) == 0) {
+            if (a->before_tool_drive)
+                a->before_tool_drive(a->before_tool_drive_ctx);
+            if ((rc = agent_drive(a, &gen, (float)sp->valuedouble, st ? (float)st->valuedouble : 0.0f, &d)) == 0) {
                 cJSON_AddNumberToObject(result, "applied_speed_mps", d.applied_speed_mps);
                 cJSON_AddNumberToObject(result, "applied_steer_deg", d.applied_steer_deg);
                 cJSON_AddNumberToObject(result, "clamped", d.clamped);
@@ -310,6 +321,8 @@ static char *run_tool_call(agentd_t *a, const cJSON *tc, int over_budget, unsign
         }
         if (rc == 0) {
             decision = "executed";
+        } else if (rc == -1) {
+            snprintf(err, sizeof err, "stopped by the operator or a restart since this request began");
         } else {
             decision = "failed";
             snprintf(err, sizeof err, "%s", strerror(rc));
@@ -416,7 +429,7 @@ static void http_error(const cJSON *body, int code, char *out, size_t n, const c
         snprintf(out, n, "llm HTTP %d", code);
 }
 
-static char *chat_loop(agentd_t *a, const char *text)
+static char *chat_loop(agentd_t *a, const char *text, unsigned gen)
 {
     llm_conf_t defaults;
     const llm_conf_t *c = a->conf;
@@ -432,7 +445,6 @@ static char *chat_loop(agentd_t *a, const char *text)
     cJSON *out = cJSON_CreateObject(), *tools = cJSON_CreateArray();
     char error[256] = "", reply[AG_CHAT_REPLY_MAX] = "";
     int used = 0, ok = 0;
-    unsigned gen = atomic_load(&a->stop_gen);
     for (;;) {
         char *body = cJSON_PrintUnformatted(req), *resp = NULL, lerr[200] = "";
         int code = 0, rc = body ? a->llm(a->llm_ctx, body, &resp, &code, lerr, sizeof lerr) : ENOMEM;
@@ -511,6 +523,7 @@ static char *chat_loop(agentd_t *a, const char *text)
 
 static char *chat_reply(agentd_t *a, const char *line)
 {
+    unsigned gen = atomic_load(&a->stop_gen);   /* first: a stop that lands while the request is built counts */
     char text[AG_CHAT_TEXT_MAX];
     const char *p = line + 4;   /* proto_parse accepted "CHAT <non-blank text>" */
     while (*p == ' ' || *p == '\t')
@@ -531,7 +544,7 @@ static char *chat_reply(agentd_t *a, const char *line)
             snprintf(msg, sizeof msg, "agent unavailable");
         r = error_reply(msg);
     } else {
-        r = chat_loop(a, text);
+        r = chat_loop(a, text, gen);
     }
     pthread_mutex_unlock(&chat_mu);
     return r;
@@ -673,7 +686,7 @@ char *agentd_handle(agentd_t *a, const char *line)
     }
     case REQ_DRIVE: {
         ag_drive_t d;
-        int rc = agent_drive(a, r.speed, r.steer, &d);
+        int rc = agent_drive(a, NULL, r.speed, r.steer, &d);
         if (rc != 0) {
             cJSON_Delete(o);
             return error_reply(strerror(rc));
@@ -685,7 +698,6 @@ char *agentd_handle(agentd_t *a, const char *line)
         break;
     }
     case REQ_ESTOP: {
-        atomic_fetch_add(&a->stop_gen, 1);
         int rc = agent_estop(a, r.reason);
         if (rc != 0) {
             cJSON_Delete(o);
@@ -698,8 +710,11 @@ char *agentd_handle(agentd_t *a, const char *line)
         ka_lock(a);
         int rc = r.kind == REQ_SCENARIO ? a->be->scenario(a->be_ctx, r.scenario, r.dist_m)
                                         : a->be->reset(a->be_ctx);
-        if (a->ka && r.kind == REQ_RESET && rc == 0)   /* RESET turns keepalive off only when accepted */
-            a->ka->active = 0;
+        if (r.kind == REQ_RESET && rc == 0) {   /* an accepted RESET ends every CHAT begun before it (D-20) */
+            atomic_fetch_add(&a->stop_gen, 1);
+            if (a->ka)   /* and turns keepalive off */
+                a->ka->active = 0;
+        }
         ka_unlock(a);
         if (rc != 0) {
             cJSON_Delete(o);
