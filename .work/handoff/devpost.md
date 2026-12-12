@@ -85,7 +85,7 @@ Independent hackathon project; not affiliated with or endorsed by BlackBerry QNX
 
 ### What's next
 
-- Authentication on the TCP port (today it is open but bound to 127.0.0.1).
+- Authentication on the TCP port (today it is open: `agentd` listens on all interfaces of the target, and QEMU forwards the port to 127.0.0.1 only).
 - A watchdog for an agent that hangs inside an LLM call (today only a crash or a silent agent is
   caught).
 - A 2-D vehicle model and a run on aarch64le hardware (today aarch64le is build-only).

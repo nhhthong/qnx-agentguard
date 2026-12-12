@@ -83,7 +83,7 @@ deadline for name lookup, connect, send and receive). Each tool call the LLM ret
 layer 1, the capability manifest `config/manifest.json` (`target/core/manifest.c`): unknown tool,
 `deny` action or arguments that fail the JSON Schema are refused before anything runs. An ESTOP or
 an accepted RESET ends every CHAT begun before it, so a slow LLM reply can never drive after a stop.
-A keepalive thread resends the last applied DRIVE every 200 ms; ESTOP and RESET turn it off.
+A keepalive thread resends the last applied DRIVE every 200 ms; ESTOP and an accepted RESET turn it off.
 
 `target/core/mock_llm.c` is a fixed-rule stand-in for tests and offline demos. It is not an LLM and
 always reports model `mock`.
