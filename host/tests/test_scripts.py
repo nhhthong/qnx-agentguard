@@ -36,7 +36,7 @@ FAKES = {
 BINS = {
     "safety_ctrl": 'echo "$*" >>"$AG/calls/safety_ctrl"; echo $$ >"$AG/run/safety_ctrl"\n'
                    'case "$*" in *-o*) shift 8; sleep 0.5; echo "tick,lateness_us" >"$2"; echo "1,12" >>"$2";\n'
-                   '  echo "ticks=1 p50_us=12 p99_us=12 max_us=12 misses=0"; exit 0;; esac\n'
+                   '  echo "ticks=1 p50_us=12 p99_us=12 max_us=12 misses=0 csv_dropped=0"; exit 0;; esac\n'
                    'exec sleep 30\n',
     "cpu_hog": 'echo "$*" >>"$AG/calls/cpu_hog"; echo $$ >"$AG/run/cpu_hog"; exec sleep 30\n',
 }
