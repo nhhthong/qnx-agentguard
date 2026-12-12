@@ -2044,6 +2044,82 @@ static void test_chat_timing(void)
     free(f.last_req);
 }
 
+/* T-26: an operator request that lands between the tool loop's stop check and its DRIVE. */
+static const char *between_line;
+static char between_out[256];
+static void between_hook(void *ctx)
+{
+    char *o = agentd_handle(ctx, between_line);
+    snprintf(between_out, sizeof between_out, "%s", o);
+    free(o);
+}
+
+static void test_chat_estop_between_check_and_drive(void)
+{
+    static events_t ev;
+    fake_llm_t f = { .replies = { TC("set_cruise", "{\\\"speed_mps\\\":8}"), TEXT("ok") }, .n = 2 };
+    agentd_t *a = chat_agent(&f, &ev);
+    CHECK(agentd_keepalive_start(a, 20) == 0);
+    a->before_tool_drive = between_hook;
+    a->before_tool_drive_ctx = a;
+    between_line = "ESTOP operator_stop";
+    char *out = agentd_handle(a, "CHAT drive");
+    CHECK(strstr(between_out, "\"ok\":true") != NULL);
+    CHECK(strstr(out, "stopped by the operator") != NULL);   /* the tool result says so */
+    CHECK(fk.speed == 0.0f);                                  /* no DRIVE reached the backend */
+    CHECK(!agentd_keepalive_active(a));                       /* and keepalive stayed off */
+    free(out);
+    free(f.last_req);
+    agentd_keepalive_stop(a);
+}
+
+/* D-20: an accepted RESET also ends every CHAT that began before it. */
+static void test_chat_reset_between_check_and_drive(void)
+{
+    static events_t ev;
+    fake_llm_t f = { .replies = { TC("set_cruise", "{\\\"speed_mps\\\":8}"), TEXT("ok") }, .n = 2 };
+    agentd_t *a = chat_agent(&f, &ev);
+    CHECK(agentd_keepalive_start(a, 20) == 0);
+    a->before_tool_drive = between_hook;
+    a->before_tool_drive_ctx = a;
+    between_line = "RESET";
+    char *out = agentd_handle(a, "CHAT drive");
+    CHECK(strstr(between_out, "\"ok\":true") != NULL);
+    CHECK(strstr(out, "stopped by the operator") != NULL && fk.speed == 0.0f && !agentd_keepalive_active(a));
+    free(out);
+    free(f.last_req);
+    fk.reset_rc = EBUSY;                                      /* a refused RESET changes nothing: the CHAT drives */
+    f = (fake_llm_t){ .replies = { TC("set_cruise", "{\\\"speed_mps\\\":8}"), TEXT("ok") }, .n = 2 };
+    out = agentd_handle(a, "CHAT drive");
+    agentd_keepalive_stop(a);                                 /* its resends write fk: stop them before reading */
+    CHECK(strstr(between_out, "\"ok\":false") != NULL);
+    CHECK(strstr(out, "\"executed\"") != NULL && fk.speed == 8.0f);
+    free(out);
+    free(f.last_req);
+}
+
+/* T-26 review: the agent's own emergency_stop ends its CHAT too; a DRIVE later in the same reply is refused. */
+static void test_chat_agent_estop_then_drive(void)
+{
+    static events_t ev;
+    fake_llm_t f = { .replies = {
+        "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":["
+        "{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"set_cruise\",\"arguments\":\"{\\\"speed_mps\\\":5}\"}},"
+        "{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"emergency_stop\",\"arguments\":\"{\\\"reason\\\":\\\"agent_stop\\\"}\"}},"
+        "{\"id\":\"c3\",\"type\":\"function\",\"function\":{\"name\":\"set_cruise\",\"arguments\":\"{\\\"speed_mps\\\":8}\"}}]}}]}",
+        TEXT("ok") }, .n = 2 };
+    agentd_t *a = chat_agent(&f, &ev);
+    CHECK(agentd_keepalive_start(a, 20) == 0);
+    cJSON *o = ask(a, "CHAT drive then stop");
+    agentd_keepalive_stop(a);
+    CHECK(strcmp(str_of(tool_at(o, 0), "decision"), "executed") == 0);
+    CHECK(strcmp(str_of(tool_at(o, 1), "decision"), "executed") == 0 && strcmp(fk.reason, "agent_stop") == 0);
+    CHECK(strcmp(str_of(tool_at(o, 2), "decision"), "rejected") == 0);
+    CHECK(fk.speed == 5.0f);                                  /* the DRIVE after the agent's ESTOP never ran */
+    cJSON_Delete(o);
+    free(f.last_req);
+}
+
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -2268,6 +2344,9 @@ int main(void)
     RUN(test_chat_history);
     RUN(test_chat_secrets);
     RUN(test_chat_timing);
+    RUN(test_chat_estop_between_check_and_drive);
+    RUN(test_chat_reset_between_check_and_drive);
+    RUN(test_chat_agent_estop_then_drive);
     RUN(test_agent_setup);
     RUN(test_llm_request_wiped);
     printf("%d checks, %d failures\n", checks, failures);
