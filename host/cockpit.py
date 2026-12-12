@@ -15,6 +15,10 @@ holds up telemetry or an E-stop.
 Events come from `EVENTS 50` every 0.5 s, deduplicated on (ms, kind, detail). agentd loses its
 events when it crashes, so the cockpit adds its own `link` events when the link drops and when it
 comes back, with the gap in ms.
+
+Only the cockpit page itself may use the API (T-25): every route needs `Host` 127.0.0.1:<port> or
+localhost:<port> (no DNS rebinding), an `Origin` header, when present, must be the same, and a POST
+body must be `application/json` (a cross-site "simple" POST without preflight cannot set it).
 """
 import argparse
 import asyncio
@@ -136,7 +140,33 @@ class Hub:
             link.close()
 
 
-def make_app(host, port):
+def same_origin_only(app, http_port):
+    """ASGI wrapper: 403 for a foreign Host or Origin on any route, 415 for a POST that is not JSON."""
+    names = ("127.0.0.1", "localhost")
+    hosts = {"%s:%d" % (n, http_port) for n in names}
+    origins = {"http://" + h for h in hosts}
+
+    async def guarded(scope, receive, send):
+        if scope["type"] != "http":
+            return await app(scope, receive, send)
+        headers = {}
+        for k, v in scope["headers"]:   # a repeated header counts once, as the first copy
+            headers.setdefault(k.decode("latin-1").lower(), v.decode("latin-1"))
+        status = None
+        if headers.get("host") not in hosts:
+            status, error = 403, "foreign host"
+        elif "origin" in headers and headers["origin"] not in origins:
+            status, error = 403, "foreign origin"
+        elif scope["method"] == "POST" and \
+                headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            status, error = 415, "body must be application/json"
+        if status is None:
+            return await app(scope, receive, send)
+        await JSONResponse({"ok": False, "error": error}, status_code=status)(scope, receive, send)
+    return guarded
+
+
+def make_app(host, port, http_port):
     hub = Hub(host, port)
 
     @contextlib.asynccontextmanager
@@ -212,10 +242,10 @@ def make_app(host, port):
             return refuse("command not allowed")
         return await relay(hub.cmd_link, hub.cmd_lock, line)
 
-    return Starlette(routes=[Route("/", page), Route("/api/stream", stream),
-                             Route("/api/chat", chat, methods=["POST"]),
-                             Route("/api/cmd", cmd, methods=["POST"])],
-                     lifespan=lifespan)
+    return same_origin_only(Starlette(routes=[Route("/", page), Route("/api/stream", stream),
+                                              Route("/api/chat", chat, methods=["POST"]),
+                                              Route("/api/cmd", cmd, methods=["POST"])],
+                                      lifespan=lifespan), http_port)
 
 
 def main(argv=None):
@@ -225,7 +255,7 @@ def main(argv=None):
     ap.add_argument("--http-port", type=int, default=8080, help="cockpit port on 127.0.0.1")
     args = ap.parse_args(argv)
     print("cockpit: http://127.0.0.1:%d/ -> target %s:%d" % (args.http_port, args.host, args.port))
-    uvicorn.run(make_app(args.host, args.port), host="127.0.0.1", port=args.http_port,
+    uvicorn.run(make_app(args.host, args.port, args.http_port), host="127.0.0.1", port=args.http_port,
                 log_level="warning")
 
 

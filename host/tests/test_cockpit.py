@@ -202,3 +202,77 @@ def test_hostile_events_shown_as_text():
     got = [q.get_nowait()[1] for _ in range(q.qsize())]
     assert got == [{"ms": 2, "kind": "y", "detail": '["a"]'},
                    {"ms": None, "kind": "bad_event", "detail": "x"}]
+
+
+def raw(port, method, path, body=None, headers=None):
+    """A request with exactly these headers (http.client adds Host only when it is not given)."""
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    c.request(method, path, body=body, headers=headers or {})
+    r = c.getresponse()
+    status = r.status
+    c.close()
+    return status
+
+
+def target(agsim_port, line):
+    s = socket.create_connection(("127.0.0.1", agsim_port), timeout=3)
+    s.sendall(line.encode() + b"\n")
+    r = json.loads(s.makefile("rb").readline())
+    s.close()
+    return r
+
+
+def reached(agsim_port):
+    """What a forged request could have changed on the target: the obstacle (cmd) and the target speed (chat)."""
+    t = target(agsim_port, "TELEM")
+    return t["obstacle_m"], t["target_v"]
+
+
+FORGED_CMD = json.dumps({"cmd": "SCENARIO obstacle 123"})
+FORGED_CHAT = json.dumps({"text": "drive at 4 m/s"})
+
+
+@pytest.mark.parametrize("ctype", ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data", None])
+def test_post_needs_json_content_type(cockpit, agsim, ctype):
+    """T-25: a "simple" cross-site POST (no preflight) must not reach the target."""
+    before = reached(agsim)
+    headers = {"Content-Type": ctype} if ctype else {}
+    assert raw(cockpit, "POST", "/api/cmd", FORGED_CMD, headers) == 415
+    assert raw(cockpit, "POST", "/api/chat", FORGED_CHAT, headers) == 415
+    assert reached(agsim) == before
+
+
+def test_foreign_origin_403(cockpit, agsim):
+    before = reached(agsim)
+    headers = {"Content-Type": "application/json", "Origin": "http://evil.example"}
+    assert raw(cockpit, "POST", "/api/cmd", FORGED_CMD, headers) == 403
+    assert raw(cockpit, "POST", "/api/chat", FORGED_CHAT, headers) == 403
+    assert raw(cockpit, "GET", "/api/stream", None, {"Origin": "http://evil.example"}) == 403
+    assert reached(agsim) == before
+
+
+@pytest.mark.parametrize("path,method", [("/", "GET"), ("/api/stream", "GET"), ("/api/cmd", "POST"), ("/api/chat", "POST")])
+def test_foreign_host_403(cockpit, agsim, path, method):
+    """T-25: DNS rebinding sends the attacker's name as Host; every route refuses it."""
+    before = reached(agsim)
+    body = {"/api/cmd": FORGED_CMD, "/api/chat": FORGED_CHAT}.get(path)
+    headers = {"Host": "evil.example:%d" % cockpit, "Content-Type": "application/json"}
+    assert raw(cockpit, method, path, body, headers) == 403
+    assert reached(agsim) == before
+
+
+def test_same_origin_still_drives(agsim_own):
+    """The page's own requests (either name, with Origin) and curl (no Origin) still reach the target."""
+    port, proc = start_cockpit(agsim_own)
+    try:
+        for host in ("127.0.0.1", "localhost"):
+            headers = {"Host": "%s:%d" % (host, port), "Origin": "http://%s:%d" % (host, port),
+                       "Content-Type": "application/json"}
+            assert raw(port, "POST", "/api/cmd", FORGED_CMD, headers) == 200
+            assert raw(port, "POST", "/api/chat", FORGED_CHAT, headers) == 200
+            assert reached(agsim_own) == (123, 4)
+            assert raw(port, "POST", "/api/cmd", json.dumps({"cmd": "SCENARIO clear"}), headers) == 200
+        status, r = post(port, "/api/cmd", {"cmd": "ESTOP"})
+        assert status == 200 and r["ok"] is True
+    finally:
+        stop_cockpit(proc)
