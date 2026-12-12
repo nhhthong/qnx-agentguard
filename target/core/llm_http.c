@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -286,15 +287,144 @@ static int wait_fd(int fd, short events, uint64_t deadline_ms)
     }
 }
 
-static int tcp_connect(conn_t *c, const llm_url_t *u, llm_http_resp_t *r)
+int (*llm_http_resolve)(const char *host, const char *port, const struct addrinfo *hints,
+                        struct addrinfo **res);
+
+/* One name lookup, shared by the caller and a detached helper thread. getaddrinfo has no timeout, so the
+ * helper runs it and the caller waits on a pipe with the deadline. Whoever drops the last reference frees
+ * the struct and any result; the helper writes to the pipe only while the caller still waits.
+ * verify on QNX: getaddrinfo is thread-safe and fits the default stack of a detached thread. */
+#define LOOKUP_MAX_PENDING 4   /* abandoned lookups still running; beyond it a request fails at once */
+static pthread_mutex_t lookup_mu = PTHREAD_MUTEX_INITIALIZER;
+static int             lookup_pending;
+
+typedef struct {
+    pthread_mutex_t  mu;
+    int              refs;        /* 2 while both hold it */
+    int              abandoned;   /* the caller gave up: the helper frees the result */
+    int              done, g;
+    struct addrinfo *res;
+    int              wfd;         /* write end, the helper's */
+    char             host[256], port[8];
+} lookup_t;
+
+static void lookup_unref(lookup_t *l)   /* called with l->mu held; unlocks it */
 {
-    struct addrinfo hints = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM }, *res;
-    /* getaddrinfo blocks outside the deadline; agentd's resolver is local (QEMU user-mode net). */
-    int g = getaddrinfo(u->host, u->port, &hints, &res);
+    int last = --l->refs == 0;
+    pthread_mutex_unlock(&l->mu);
+    if (last) {
+        if (l->res)
+            freeaddrinfo(l->res);
+        pthread_mutex_destroy(&l->mu);
+        free(l);
+    }
+}
+
+static void *lookup_main(void *arg)
+{
+    lookup_t *l = arg;
+    struct addrinfo hints = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM }, *res = NULL;
+    int g = llm_http_resolve ? llm_http_resolve(l->host, l->port, &hints, &res)
+                             : getaddrinfo(l->host, l->port, &hints, &res);
+    pthread_mutex_lock(&l->mu);
+    l->done = 1;
+    l->g = g;
+    l->res = g == 0 ? res : NULL;
+    int abandoned = l->abandoned;
+    if (!abandoned) {
+        ssize_t w;
+        do
+            w = write(l->wfd, "x", 1);
+        while (w < 0 && errno == EINTR);
+    }
+    close(l->wfd);
+    lookup_unref(l);
+    if (abandoned) {
+        pthread_mutex_lock(&lookup_mu);
+        lookup_pending--;
+        pthread_mutex_unlock(&lookup_mu);
+    }
+    return NULL;
+}
+
+/* Resolves u within the deadline: 0 with *out (caller frees with freeaddrinfo), -1 with r set. */
+static int resolve(const conn_t *c, const llm_url_t *u, struct addrinfo **out, llm_http_resp_t *r)
+{
+    pthread_mutex_lock(&lookup_mu);
+    int busy = lookup_pending >= LOOKUP_MAX_PENDING;
+    pthread_mutex_unlock(&lookup_mu);
+    if (busy) {   /* a resolver that never answers must not pile up a thread per request */
+        fail(r, LLM_ERR_DNS, 0, "earlier name lookups still pending");
+        return -1;
+    }
+    lookup_t *l = calloc(1, sizeof *l);
+    int p[2];
+    if (!l) {
+        fail(r, LLM_ERR_NOMEM, ENOMEM, "name lookup");
+        return -1;
+    }
+    if (pipe(p) != 0) {
+        int e = errno;
+        free(l);
+        fail(r, LLM_ERR_DNS, e, "name lookup: no pipe: %s", strerror(e));
+        return -1;
+    }
+    fcntl(p[0], F_SETFD, FD_CLOEXEC);   /* not inherited by the attack probe's shell */
+    fcntl(p[1], F_SETFD, FD_CLOEXEC);
+    pthread_mutex_init(&l->mu, NULL);
+    l->refs = 2;
+    l->wfd = p[1];
+    snprintf(l->host, sizeof l->host, "%s", u->host);
+    snprintf(l->port, sizeof l->port, "%s", u->port);
+    pthread_attr_t at;
+    pthread_t th;
+    int e = pthread_attr_init(&at);
+    if (e == 0) {
+        pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+        e = pthread_create(&th, &at, lookup_main, l);
+        pthread_attr_destroy(&at);
+    }
+    if (e != 0) {
+        close(p[0]);
+        close(p[1]);
+        pthread_mutex_destroy(&l->mu);
+        free(l);
+        fail(r, LLM_ERR_DNS, e, "name lookup: no thread: %s", strerror(e));
+        return -1;
+    }
+    int w = wait_fd(p[0], POLLIN, c->deadline_ms);
+    int we = errno;
+    pthread_mutex_lock(&l->mu);
+    if (!l->done) {
+        l->abandoned = 1;   /* set before the read end closes: the helper then never writes to it */
+        lookup_unref(l);
+        pthread_mutex_lock(&lookup_mu);
+        lookup_pending++;
+        pthread_mutex_unlock(&lookup_mu);
+        close(p[0]);
+        if (w < 0)
+            fail(r, LLM_ERR_DNS, we, "name lookup: poll failed");
+        else
+            fail(r, LLM_ERR_TIMEOUT, 0, "name lookup did not finish in time");
+        return -1;
+    }
+    int g = l->g;
+    *out = l->res;
+    l->res = NULL;
+    lookup_unref(l);
+    close(p[0]);
     if (g != 0) {
         fail(r, LLM_ERR_DNS, 0, "%s", gai_strerror(g));
         return -1;
     }
+    return 0;
+}
+
+static int tcp_connect(conn_t *c, const llm_url_t *u, llm_http_resp_t *r)
+{
+    struct addrinfo *res;
+    if (resolve(c, u, &res, r) != 0)
+        return -1;
     int last = ECONNREFUSED;
     for (struct addrinfo *a = res; a; a = a->ai_next) {
         int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);

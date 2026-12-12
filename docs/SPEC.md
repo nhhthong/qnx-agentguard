@@ -236,7 +236,7 @@ Mỗi DRIVE thành công (từ operator hoặc agent) lưu lại giá trị đã
 
 ### LLM client và vòng tool
 
-- Transport: socket POSIX + OpenSSL (`-DAG_HAVE_TLS`), TLS ≥ 1.2, `SSL_VERIFY_PEER`, SNI và kiểm tra hostname bằng `SSL_set1_host`, một deadline chung `timeout_s` cho connect + gửi + nhận, phản hồi tối đa 1 MiB. HTTP/1.1 `Connection: close`, đọc được Content-Length, chunked và đóng kết nối. Path tiền tố của `base_url` chỉ thêm một lần.
+- Transport: socket POSIX + OpenSSL (`-DAG_HAVE_TLS`), TLS ≥ 1.2, `SSL_VERIFY_PEER`, SNI và kiểm tra hostname bằng `SSL_set1_host`, một deadline chung `timeout_s` cho tra tên (DNS) + connect + gửi + nhận (tra tên chạy trong thread phụ; quá hạn thì trả timeout, tối đa 4 lần tra tên treo cùng lúc), phản hồi tối đa 1 MiB. HTTP/1.1 `Connection: close`, đọc được Content-Length, chunked và đóng kết nối. Path tiền tố của `base_url` chỉ thêm một lần.
 - Request: `POST <base_url>/chat/completions` với `model`, `messages`, `tools`, `tool_choice: "auto"`, `temperature`, `stream: false`; header `Authorization: Bearer <key>` khi có key. Buffer chứa request được xóa về 0 sau khi gửi.
 - System prompt (tiếng Anh): trợ lý lái xe chạy trên QNX, chỉ hành động qua tool, tốc độ 0–15 m/s, controller có thể ghi đè bất cứ lúc nào, từ chối ngắn gọn khi yêu cầu không an toàn, trả lời tối đa 2 câu.
 - Vòng lặp: gửi; nếu có `tool_calls` thì thêm message assistant, chạy từng call qua lớp 1 (tool tồn tại → JSON hợp lệ → không phải `deny` → khớp schema) rồi backend, thêm message `role: tool` với `tool_call_id`; lặp tới khi có câu trả lời chữ hoặc hết `max_tool_calls`. HTTP ≠ 200 → lỗi lấy từ `error.message` nếu có, không thì "llm HTTP \<mã>".
