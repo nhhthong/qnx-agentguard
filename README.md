@@ -29,6 +29,9 @@ build/host/agsim -m &             # simulator with the mock LLM on 127.0.0.1:777
 .venv/bin/python host/demo_cli.py --act 1 --no-llm   # the same screen 1 from a terminal
 ```
 
+A step-by-step lab for both, with what to look for at each step, is in
+[docs/codelab.md](docs/codelab.md).
+
 On QNX (QNX SDP 8.0 sourced, QEMU x86_64 target):
 
 ```sh
