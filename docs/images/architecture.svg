@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" width="960" height="600" font-family="Helvetica, Arial, sans-serif" font-size="13">
+  <title>QNX AgentGuard architecture: two QNX processes, one device, five protection layers</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#334155"/>
+    </marker>
+    <marker id="xarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#b91c1c"/>
+    </marker>
+  </defs>
+
+  <!-- own background: readable on light and dark pages -->
+  <rect x="0" y="0" width="960" height="600" rx="16" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="480" y="34" text-anchor="middle" font-size="20" font-weight="bold" fill="#0f172a">The LLM proposes, QNX decides</text>
+
+  <!-- host -->
+  <rect x="24" y="64" width="216" height="240" rx="10" fill="#ffffff" stroke="#64748b" stroke-dasharray="6 4"/>
+  <text x="132" y="86" text-anchor="middle" font-weight="bold" fill="#0f172a">Host (Linux / WSL2)</text>
+  <rect x="44" y="102" width="176" height="56" rx="8" fill="#e0f2fe" stroke="#0369a1"/>
+  <text x="132" y="126" text-anchor="middle" fill="#0f172a">Browser cockpit</text>
+  <text x="132" y="145" text-anchor="middle" font-size="11" fill="#334155">localhost:8080</text>
+  <rect x="44" y="190" width="176" height="64" rx="8" fill="#e0f2fe" stroke="#0369a1"/>
+  <text x="132" y="214" text-anchor="middle" fill="#0f172a">host/cockpit.py</text>
+  <text x="132" y="232" text-anchor="middle" font-size="11" fill="#334155">same Host and Origin only</text>
+  <text x="132" y="247" text-anchor="middle" font-size="11" fill="#334155">demo_cli.py, load_gen.py</text>
+  <line x1="132" y1="158" x2="132" y2="188" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="132" y="286" text-anchor="middle" font-size="11" fill="#334155">QEMU forwards 127.0.0.1 only</text>
+
+  <!-- LLM API -->
+  <rect x="24" y="340" width="216" height="64" rx="10" fill="#ffffff" stroke="#64748b" stroke-dasharray="6 4"/>
+  <text x="132" y="366" text-anchor="middle" font-weight="bold" fill="#0f172a">LLM API</text>
+  <text x="132" y="386" text-anchor="middle" font-size="11" fill="#334155">any OpenAI-compatible endpoint</text>
+
+  <!-- QNX target -->
+  <rect x="272" y="64" width="664" height="512" rx="12" fill="#ffffff" stroke="#0f172a" stroke-width="2"/>
+  <text x="604" y="88" text-anchor="middle" font-weight="bold" font-size="15" fill="#0f172a">QNX 8.0 target (QEMU x86_64)</text>
+
+  <!-- agentd -->
+  <rect x="296" y="104" width="280" height="200" rx="10" fill="#fef3c7" stroke="#b45309" stroke-width="1.5"/>
+  <text x="436" y="128" text-anchor="middle" font-weight="bold" fill="#0f172a">agentd (untrusted)</text>
+  <text x="436" y="147" text-anchor="middle" font-size="11" fill="#334155">user agent 1001:1100, priority 10</text>
+  <text x="436" y="163" text-anchor="middle" font-size="11" fill="#334155">TCP 7777, LLM client, tool loop</text>
+  <text x="436" y="179" text-anchor="middle" font-size="11" fill="#334155">keepalive 5 Hz, attack probes</text>
+  <rect x="312" y="194" width="248" height="34" rx="6" fill="#ffffff" stroke="#b45309"/>
+  <circle cx="330" cy="211" r="10" fill="#1d4ed8"/><text x="330" y="215" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">1</text>
+  <text x="348" y="215" font-size="12" fill="#0f172a">Manifest + JSON Schema check</text>
+  <rect x="312" y="238" width="248" height="50" rx="6" fill="#ffffff" stroke="#b45309"/>
+  <circle cx="330" cy="263" r="10" fill="#1d4ed8"/><text x="330" y="267" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">2</text>
+  <text x="348" y="259" font-size="12" fill="#0f172a">abilities denied + locked</text>
+  <text x="348" y="276" font-size="11" fill="#334155">spawn, fork, signal, priority…</text>
+
+  <!-- supervisor -->
+  <rect x="336" y="324" width="240" height="52" rx="10" fill="#f1f5f9" stroke="#64748b"/>
+  <text x="456" y="346" text-anchor="middle" font-weight="bold" fill="#0f172a">supervisor (start.sh loop)</text>
+  <text x="456" y="364" text-anchor="middle" font-size="11" fill="#334155">restarts agentd 1 s after it exits</text>
+  <line x1="456" y1="324" x2="456" y2="306" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- device -->
+  <rect x="604" y="104" width="308" height="76" rx="10" fill="#dcfce7" stroke="#15803d" stroke-width="1.5"/>
+  <circle cx="626" cy="124" r="10" fill="#1d4ed8"/><text x="626" y="128" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">3</text>
+  <text x="764" y="128" text-anchor="middle" font-weight="bold" fill="#0f172a">/dev/agentguard/vehicle</text>
+  <text x="764" y="147" text-anchor="middle" font-size="11" fill="#334155">resource manager, mode 0660 ctrl:agctl</text>
+  <text x="764" y="163" text-anchor="middle" font-size="11" fill="#334155">devctl DRIVE, ESTOP, SCENARIO, TELEM, RESET</text>
+  <line x1="576" y1="150" x2="602" y2="150" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="590" y="99" text-anchor="middle" font-size="10" fill="#334155">devctl</text>
+  <line x1="590" y1="102" x2="590" y2="146" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2 2"/>
+
+  <!-- safety_ctrl -->
+  <rect x="604" y="204" width="308" height="200" rx="10" fill="#dcfce7" stroke="#15803d" stroke-width="1.5"/>
+  <text x="758" y="228" text-anchor="middle" font-weight="bold" fill="#0f172a">safety_ctrl (decides)</text>
+  <text x="758" y="247" text-anchor="middle" font-size="11" fill="#334155">user ctrl 1000:1100, loop at SCHED_FIFO 80</text>
+  <text x="758" y="263" text-anchor="middle" font-size="11" fill="#334155">serves a request at the client's priority</text>
+  <rect x="620" y="276" width="276" height="34" rx="6" fill="#ffffff" stroke="#15803d"/>
+  <circle cx="638" cy="293" r="10" fill="#1d4ed8"/><text x="638" y="297" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">4</text>
+  <text x="656" y="297" font-size="12" fill="#0f172a">Envelope: 0-15 m/s, ±30°, AEB</text>
+  <rect x="620" y="318" width="276" height="50" rx="6" fill="#ffffff" stroke="#15803d"/>
+  <circle cx="638" cy="343" r="10" fill="#1d4ed8"/><text x="638" y="347" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">5</text>
+  <text x="656" y="339" font-size="12" fill="#0f172a">Timing: 10 ms loop, FIFO 80,</text>
+  <text x="656" y="356" font-size="11" fill="#334155">priority inheritance, 500 ms watchdog</text>
+  <line x1="758" y1="182" x2="758" y2="202" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="758" y="392" text-anchor="middle" font-size="11" fill="#334155">vehicle model (1-D), latency histogram</text>
+
+  <!-- kernel -->
+  <rect x="296" y="476" width="616" height="80" rx="10" fill="#fee2e2" stroke="#b91c1c" stroke-width="1.5"/>
+  <text x="604" y="500" text-anchor="middle" font-weight="bold" fill="#0f172a">QNX microkernel and process manager</text>
+  <text x="604" y="520" text-anchor="middle" font-size="12" fill="#334155">kill(safety_ctrl), raise priority, posix_spawn(/bin/sh), name_attach(agentguard/brake)</text>
+  <text x="604" y="540" text-anchor="middle" font-size="12" font-weight="bold" fill="#b91c1c">refused with the errno measured on the target</text>
+  <line x1="312" y1="304" x2="312" y2="472" stroke="#b91c1c" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#xarrow)"/>
+  <text x="320" y="430" font-size="11" fill="#b91c1c">attack probes</text>
+
+  <!-- host to target, agentd to LLM -->
+  <line x1="220" y1="222" x2="294" y2="222" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="256" y="244" text-anchor="middle" font-size="9" fill="#334155">TCP</text>
+  <text x="256" y="256" text-anchor="middle" font-size="9" fill="#334155">7777</text>
+  <line x1="294" y1="290" x2="242" y2="360" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="252" y="318" text-anchor="middle" font-size="10" fill="#334155">HTTPS</text>
+
+  <!-- legend -->
+  <text x="24" y="440" font-weight="bold" fill="#0f172a">Protection layers</text>
+  <text x="24" y="460" font-size="12" fill="#0f172a">1 manifest (inside agentd)</text>
+  <text x="24" y="478" font-size="12" fill="#0f172a">2 process sandbox (kernel)</text>
+  <text x="24" y="496" font-size="12" fill="#0f172a">3 device permissions</text>
+  <text x="24" y="514" font-size="12" fill="#0f172a">4 envelope in safety_ctrl</text>
+  <text x="24" y="532" font-size="12" fill="#0f172a">5 timing and watchdog</text>
+  <text x="24" y="556" font-size="11" fill="#334155">A compromised agent can skip 1;</text>
+  <text x="24" y="572" font-size="11" fill="#334155">2 to 5 still hold.</text>
+</svg>
