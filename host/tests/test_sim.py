@@ -3,6 +3,7 @@
 import json
 import os
 import socket
+import threading
 import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -100,6 +101,111 @@ def test_connection_limit(agsim):
     c = Conn(agsim)                   # slots are freed again
     assert c.ask("PING")["ok"] is True
     c.close()
+
+
+def open_all_slots(port):
+    conns = [Conn(port) for _ in range(16)]
+    for c in conns:
+        assert c.ask("PING")["ok"] is True
+    return conns
+
+
+def close_all(conns):
+    for c in conns:
+        c.close()
+    time.sleep(0.2)                           # the server frees the slots on EOF
+
+
+def test_estop_on_overflow_connection(agsim):
+    """T-24: with all 16 slots taken by idle clients, the operator's ESTOP on a 17th connection still lands."""
+    conns = open_all_slots(agsim)
+    try:
+        extra = Conn(agsim)
+        r = extra.ask("ESTOP test")
+        assert r["ok"] is True
+        assert extra.f.readline() == b""          # one line only, then the server closes it
+        extra.close()
+        assert conns[0].ask("TELEM")["state"] == "ESTOP"
+        other = Conn(agsim)                       # any other request on the overflow path is still refused
+        r = other.ask("PING")
+        assert r["ok"] is False and r["error"] == "too many connections"
+        other.close()
+        stop_and_reset(conns[0])
+    finally:
+        close_all(conns)
+
+
+def test_overflow_connection_bounded(agsim):
+    """T-24: a silent overflow client is closed within about 1 s; a second one at the same time is refused at once."""
+    conns = open_all_slots(agsim)
+    try:
+        silent = Conn(agsim)
+        time.sleep(0.1)                           # the server has taken it as the overflow connection
+        t0 = time.monotonic()
+        second = Conn(agsim)
+        r = json.loads(second.f.readline())
+        assert r["ok"] is False and r["error"] == "too many connections"
+        assert time.monotonic() - t0 < 0.5
+        second.close()
+        r = json.loads(silent.f.readline())
+        assert r["ok"] is False and r["error"] == "too many connections"
+        assert silent.f.readline() == b""
+        assert time.monotonic() - t0 < 1.5
+        silent.close()
+        time.sleep(0.1)
+        late = Conn(agsim)                        # the overflow slot is free again for the next operator
+        assert late.ask("ESTOP test")["ok"] is True
+        late.close()
+        stop_and_reset(conns[0])
+    finally:
+        close_all(conns)
+
+
+def test_overflow_trickle_frees_slot(agsim):
+    """T-24 review: a refused overflow client that keeps sending bytes must not hold the overflow slot."""
+    conns = open_all_slots(agsim)
+    try:
+        bad = Conn(agsim)
+        bad.s.sendall(b"PING\n")
+        stop = threading.Event()
+
+        def trickle():                            # one byte every 150 ms kept the old drain alive ~10 s
+            while not stop.is_set():
+                try:
+                    bad.s.sendall(b"x")
+                except OSError:
+                    return
+                time.sleep(0.15)
+
+        th = threading.Thread(target=trickle)
+        th.start()
+        try:
+            time.sleep(1.5)                       # past the 1 s budget, the trickler still sending
+            op = Conn(agsim)
+            assert op.ask("ESTOP test")["ok"] is True
+        finally:
+            stop.set()
+            th.join()
+            bad.close()
+        op.close()
+        stop_and_reset(conns[0])
+    finally:
+        close_all(conns)
+
+
+def test_overflow_estop_full_length_crlf(agsim):
+    """T-24 review: the overflow path takes the same longest line as a normal connection (2048 + CR LF)."""
+    line = "ESTOP" + " " * 2043
+    assert len(line) == 2048
+    conns = open_all_slots(agsim)
+    try:
+        op = Conn(agsim)
+        op.s.sendall(line.encode() + b"\r\n")
+        assert json.loads(op.f.readline())["ok"] is True
+        op.close()
+        stop_and_reset(conns[0])
+    finally:
+        close_all(conns)
 
 
 def test_ticks_advance(agsim):
@@ -325,6 +431,23 @@ def test_crash_self_restart(agsim_own):
     t = settle(c, lambda t: t["v"] <= 0.05)
     assert t["v"] <= 0.05                  # the controller kept running and stopped the car
     c.close()
+
+
+def test_crash_self_drops_overflow_connection(agsim_own):
+    """T-24 review: the simulated restart drops the overflow connection like every other one."""
+    port = agsim_own
+    conns = open_all_slots(port)
+    try:
+        extra = Conn(port)                    # silent overflow connection
+        time.sleep(0.1)
+        conns[0].s.sendall(b"ATTACK crash_self\n")
+        assert json.loads(conns[0].f.readline())["ok"] is True
+        extra.s.settimeout(0.5)
+        assert extra.f.readline() == b""      # EOF at once, no reply after the restart
+        extra.close()
+    finally:
+        for c in conns:
+            c.close()
 
 
 def test_no_real_attack_calls():

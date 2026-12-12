@@ -27,9 +27,13 @@ typedef struct {
     void          *ctx;
 } conn_t;
 
-static pthread_mutex_t count_mu = PTHREAD_MUTEX_INITIALIZER;   /* guards conn_fd, refuse_until_ms */
+static pthread_mutex_t count_mu = PTHREAD_MUTEX_INITIALIZER;   /* guards conn_fd, overflow_fd, refuse_until_ms */
 static int conn_fd[AG_MAX_CONN];   /* fd + 1 of an open connection, 0 = free slot */
 static uint64_t refuse_until_ms;
+static int overflow_fd;            /* fd + 1 of the one overflow connection (operator ESTOP path), 0 = none */
+
+#define OVERFLOW_WAIT_MS  1000     /* how long an overflow connection may take to send its one line */
+#define OVERFLOW_DRAIN_MS 200      /* total drain time after its reply */
 
 typedef struct { unsigned refuse_ms; void (*die)(void *); void *arg; } restart_t;
 static _Thread_local restart_t pending_restart;   /* verify on QNX: _Thread_local in the C11 mode qcc uses */
@@ -61,6 +65,8 @@ static void drop_all_connections(unsigned refuse_ms)
     for (int i = 0; i < AG_MAX_CONN; i++)
         if (conn_fd[i] > 0)
             shutdown(conn_fd[i] - 1, SHUT_RDWR);
+    if (overflow_fd > 0)
+        shutdown(overflow_fd - 1, SHUT_RDWR);
     pthread_mutex_unlock(&count_mu);
 }
 
@@ -165,6 +171,60 @@ static void *conn_main(void *arg)
     return NULL;
 }
 
+/* Sets the receive timeout to what is left until deadline_ms; 0 once it has passed. */
+static int recv_until(int fd, uint64_t deadline_ms)
+{
+    uint64_t now = mono_ms();
+    if (now >= deadline_ms) return 0;
+    uint64_t left = deadline_ms - now;   /* at least 1 ms: never the {0, 0} that means no timeout */
+    struct timeval tv = { (time_t)(left / 1000), (suseconds_t)(left % 1000) * 1000 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    return 1;
+}
+
+/* All slots taken: one connection at a time may still carry the operator's ESTOP (T-24, D-19). It gets
+ * OVERFLOW_WAIT_MS to send one line; ESTOP is run and answered, anything else is refused; then it closes,
+ * after a drain capped at OVERFLOW_DRAIN_MS in total so a trickling peer cannot hold the slot. */
+static void *overflow_main(void *arg)
+{
+    conn_t c = *(conn_t *)arg;
+    free(arg);
+    char buf[AG_LINE_MAX + 3];   /* the longest line plus CR LF, and room for the terminator */
+    size_t used = 0;
+    char *nl = NULL;
+    uint64_t deadline = mono_ms() + OVERFLOW_WAIT_MS;
+
+    while (!nl && used < sizeof buf - 1 && recv_until(c.fd, deadline)) {
+        ssize_t n = recv(c.fd, buf + used, sizeof buf - 1 - used, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        nl = memchr(buf + used, '\n', (size_t)n);
+        used += (size_t)n;
+    }
+
+    char *reply = NULL;
+    if (nl && !memchr(buf, '\0', (size_t)(nl - buf))) {
+        *nl = '\0';
+        request_t r;
+        char err[64];
+        if (proto_parse(buf, &r, err, sizeof err) == 0 && r.kind == REQ_ESTOP)
+            reply = c.handler(c.ctx, buf);   /* ESTOP never asks for a restart */
+    }
+    send_line(c.fd, reply ? reply : "{\"ok\":false,\"error\":\"too many connections\"}");
+    free(reply);
+
+    shutdown(c.fd, SHUT_WR);   /* drain briefly so a close with unread input does not reset the reply */
+    uint64_t drain_end = mono_ms() + OVERFLOW_DRAIN_MS;
+    char sink[1024];
+    while (recv_until(c.fd, drain_end) && recv(c.fd, sink, sizeof sink, 0) > 0)
+        ;
+    pthread_mutex_lock(&count_mu);
+    overflow_fd = 0;   /* before close(): drop_all_connections must never shut down a reused fd */
+    pthread_mutex_unlock(&count_mu);
+    close(c.fd);
+    return NULL;
+}
+
 int server_run(const char *bind_addr, int port, line_handler_t handler, void *ctx)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -198,16 +258,32 @@ int server_run(const char *bind_addr, int port, line_handler_t handler, void *ct
             continue;
         }
         pthread_mutex_lock(&count_mu);
-        int slot = -1, refusing = mono_ms() < refuse_until_ms;
+        int slot = -1, overflow = 0, refusing = mono_ms() < refuse_until_ms;
         for (int i = 0; i < AG_MAX_CONN && !refusing && slot < 0; i++)
             if (conn_fd[i] == 0) slot = i;
         if (slot >= 0) conn_fd[slot] = fd + 1;
+        else if (!refusing && overflow_fd == 0) { overflow_fd = fd + 1; overflow = 1; }
         pthread_mutex_unlock(&count_mu);
         if (refusing) {   /* simulated restart: reset the connection, no reply */
             struct linger lg = { 1, 0 };
             setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof lg);   /* verify on QNX: SO_LINGER 0 sends a reset */
             close(fd);
             continue;
+        }
+        if (overflow) {
+            conn_t *o = malloc(sizeof *o);
+            pthread_t th;
+            if (o) {
+                o->fd = fd; o->slot = -1; o->handler = handler; o->ctx = ctx;
+            }
+            if (o && pthread_create(&th, NULL, overflow_main, o) == 0) {
+                pthread_detach(th);
+                continue;
+            }
+            free(o);
+            pthread_mutex_lock(&count_mu);
+            overflow_fd = 0;
+            pthread_mutex_unlock(&count_mu);
         }
         if (slot < 0) {
             send_line(fd, "{\"ok\":false,\"error\":\"too many connections\"}");
