@@ -5,7 +5,7 @@
 **Requirements:** R6.2, R6.3
 **Blocked by:** None (can start immediately)
 **Status:** ready
-**Tracker:** none yet
+**Tracker:** #67
 **New infrastructure:** none
 **Files:** host/cockpit.py, host/tests/test_cockpit.py
 **Proof:** `make test` runs `host/tests/test_cockpit.py`: a `text/plain` POST to `/api/cmd` is refused (415), a POST with `Origin: http://evil.example` is refused (403), a request with `Host: evil.example:8080` is refused on every route (403), and the cockpit page's own `fetch` calls (`application/json`, same origin) still drive the car

@@ -5,7 +5,7 @@
 **Requirements:** R0.7, R1.5, R14.1, R14.2, R14.3, R14.4, R14.5, R15.1
 **Blocked by:** None (can start immediately)
 **Status:** ready
-**Tracker:** none yet
+**Tracker:** #72
 **New infrastructure:** none
 **Files:** README.md, real2.log, .work/handoff/repo-about.sh
 **Proof:** `grep -E '^## ' README.md` lists Overview, Quick start, Evidence of QNX use, Results, Threat model, Limitations, License in that order; `grep -c 'come later' README.md` prints 0; `git ls-files real2.log` prints nothing; `scripts/check-secrets.sh` prints `check-secrets: clean`

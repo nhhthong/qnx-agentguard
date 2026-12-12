@@ -5,7 +5,7 @@
 **Requirements:** R4.5
 **Blocked by:** None (can start immediately)
 **Status:** ready
-**Tracker:** none yet
+**Tracker:** #69
 **New infrastructure:** none
 **Files:** target/core/llm_http.c, target/core/llm_http.h, target/tests/test_core.c
 **Proof:** `make test` runs a `test_core.c` case with a resolver seam that blocks for 3 s and a 1 s timeout: `llm_http_chat` returns the timeout error within about 1.2 s and frees everything (ASan clean)

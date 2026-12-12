@@ -5,7 +5,7 @@
 **Requirements:** R4.3
 **Blocked by:** None (can start immediately)
 **Status:** ready
-**Tracker:** none yet
+**Tracker:** #66
 **New infrastructure:** none
 **Files:** target/core/server.c, target/core/server.h, host/tests/test_sim.py, .work/notes.md
 **Proof:** `make test` runs a test against agsim that holds 16 idle connections open, then sends `ESTOP test` on a 17th: the reply is `ok:true`, TELEM on that path shows state ESTOP; any other request on the 17th connection still gets `too many connections`

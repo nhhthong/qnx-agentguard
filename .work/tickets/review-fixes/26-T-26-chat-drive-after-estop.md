@@ -5,7 +5,7 @@
 **Requirements:** R4.7, R4.4
 **Blocked by:** None (can start immediately)
 **Status:** ready
-**Tracker:** none yet
+**Tracker:** #68
 **New infrastructure:** none
 **Files:** target/core/agentd_core.c, target/core/agentd_core.h, target/tests/test_core.c, .work/notes.md
 **Proof:** `make test` and `make test-tsan` run a `test_core.c` case that fires an operator ESTOP between the CHAT tool loop's `stop_gen` check and its DRIVE: the DRIVE is not applied, the tool result says it was stopped, and keepalive stays off

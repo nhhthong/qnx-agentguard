@@ -5,7 +5,7 @@
 **Requirements:** R15.3
 **Blocked by:** T-29
 **Status:** ready
-**Tracker:** none yet
+**Tracker:** #73
 **New infrastructure:** none
 **Files:** docs/architecture.md, docs/images/architecture.svg, README.md
 **Proof:** `docs/images/architecture.svg` opens in a browser offline and shows agentd, safety_ctrl, the resource manager link, the host cockpit and the five protection layers; README links `docs/architecture.md`; every file path named in `docs/architecture.md` exists (`grep -o` the paths and `ls` them)

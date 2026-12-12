@@ -5,7 +5,7 @@
 **Requirements:** R15.4, R15.5
 **Blocked by:** T-30
 **Status:** ready
-**Tracker:** none yet
+**Tracker:** #75
 **New infrastructure:** none
 **Files:** .work/handoff/devpost.md, .work/handoff/video-script.md
 **Proof:** `.work/handoff/devpost.md` has the Devpost fields (tagline, story sections, category Automotive & Mobility, bonus Best use of QNX-specific Technologies, Built with: QNX SDP 8.0, C, OpenSSL, Python) in English; `.work/handoff/video-script.md` has 6 scenes adding up to under 3:00 with the on-screen evidence for each; neither file holds a key, a user name or a third-party logo

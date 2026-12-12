@@ -5,7 +5,7 @@
 **Requirements:** R3.4
 **Blocked by:** None (can start immediately)
 **Status:** ready
-**Tracker:** none yet
+**Tracker:** #70
 **New infrastructure:** none
 **Files:** target/qnx/safety_ctrl.c, .work/notes.md
 **Proof:** `make qnx-check` passes and no allocation call remains inside the tick loop of `safety_ctrl.c`; on QNX (owner), `safety_ctrl -o /tmp/x.csv` run for 70 s without `-t` exits cleanly and its summary says how many samples were dropped
