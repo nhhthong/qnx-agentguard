@@ -2279,6 +2279,128 @@ static void test_llm_request_wiped(void)
     CHECK(wiped_calls == 1 && wiped_len == s.n && wiped_all_zero == 1);
 }
 
+/* ---- T-27: the name lookup counts against the request deadline ---- */
+
+#include <netdb.h>
+#include <stdatomic.h>
+#include <stdint.h>
+
+static atomic_int slow_release, slow_returned;
+
+static int slow_resolve(const char *host, const char *port, const struct addrinfo *hints, struct addrinfo **res)
+{
+    (void)host;
+    for (int i = 0; i < 1000 && !atomic_load(&slow_release); i++)   /* a dead resolver: up to 10 s */
+        ka_sleep_ms(10);
+    int g = getaddrinfo("127.0.0.1", port, hints, res);
+    atomic_fetch_add(&slow_returned, 1);
+    return g;
+}
+
+static int noname_resolve(const char *host, const char *port, const struct addrinfo *hints, struct addrinfo **res)
+{
+    (void)host, (void)port, (void)hints, (void)res;
+    return EAI_NONAME;
+}
+
+static uint64_t mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+static void test_llm_lookup_deadline(void)
+{
+    llm_http_ctx_t x = { .cfg = { .base_url = "http://slow.invalid:9/v1", .tls = 0, .timeout_s = 1 } };
+    char *resp = NULL, err[160] = "";
+    int code = 0;
+    atomic_store(&slow_release, 0);
+    atomic_store(&slow_returned, 0);
+    llm_http_resolve = slow_resolve;
+    uint64_t t0 = mono_ms();
+    int rc = llm_http_chat(&x, "{}", &resp, &code, err, sizeof err);
+    uint64_t took = mono_ms() - t0;
+    CHECK(rc == ETIMEDOUT && resp == NULL && strncmp(err, "timeout:", 8) == 0);
+    CHECK(took >= 900 && took <= 2000);                      /* the lookup hangs 10 s */
+    CHECK(atomic_load(&slow_returned) == 0);                  /* returned while the lookup still hung */
+    atomic_store(&slow_release, 1);                           /* the late result is freed by the helper */
+    for (int i = 0; i < 300 && atomic_load(&slow_returned) == 0; i++)
+        ka_sleep_ms(10);
+    CHECK(atomic_load(&slow_returned) == 1);
+    ka_sleep_ms(50);                                            /* the helper frees and exits */
+    llm_http_resolve = NULL;
+}
+
+static void *chat_slow_host(void *arg)
+{
+    llm_http_ctx_t x = { .cfg = { .base_url = "http://slow.invalid:9/v1", .tls = 0, .timeout_s = 1 } };
+    char *resp = NULL, err[160] = "";
+    int code = 0;
+    *(int *)arg = llm_http_chat(&x, "{}", &resp, &code, err, sizeof err);
+    return NULL;
+}
+
+/* A resolver that never answers: 4 lookups may hang at once, the next request fails at once. */
+static void test_llm_lookup_pending_cap(void)
+{
+    atomic_store(&slow_release, 0);
+    atomic_store(&slow_returned, 0);
+    llm_http_resolve = slow_resolve;
+    pthread_t th[4];
+    int rc[4];
+    for (int i = 0; i < 4; i++)
+        CHECK(pthread_create(&th[i], NULL, chat_slow_host, &rc[i]) == 0);
+    for (int i = 0; i < 4; i++) {
+        pthread_join(th[i], NULL);
+        CHECK(rc[i] == ETIMEDOUT);
+    }
+    llm_http_ctx_t x = { .cfg = { .base_url = "http://slow.invalid:9/v1", .tls = 0, .timeout_s = 1 } };
+    char *resp = NULL, err[160] = "";
+    int code = 0;
+    uint64_t t0 = mono_ms();
+    CHECK(llm_http_chat(&x, "{}", &resp, &code, err, sizeof err) == EHOSTUNREACH);
+    CHECK(mono_ms() - t0 < 300 && strstr(err, "still pending") != NULL);
+    atomic_store(&slow_release, 1);
+    for (int i = 0; i < 300 && atomic_load(&slow_returned) < 4; i++)
+        ka_sleep_ms(10);
+    CHECK(atomic_load(&slow_returned) == 4);
+    ka_sleep_ms(50);                                          /* the helpers end and free */
+    llm_http_resolve = noname_resolve;                         /* the cap is free again */
+    CHECK(llm_http_chat(&x, "{}", &resp, &code, err, sizeof err) == EHOSTUNREACH);
+    CHECK(strstr(err, "still pending") == NULL);
+    llm_http_resolve = NULL;
+}
+
+static void test_llm_lookup_in_time(void)
+{
+    one_shot_t s = { .ls = socket(AF_INET, SOCK_STREAM, 0) };
+    struct sockaddr_in sa = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t sl = sizeof sa;
+    CHECK(s.ls >= 0 && bind(s.ls, (struct sockaddr *)&sa, sizeof sa) == 0 && listen(s.ls, 1) == 0);
+    CHECK(getsockname(s.ls, (struct sockaddr *)&sa, &sl) == 0);
+    pthread_t th;
+    CHECK(pthread_create(&th, NULL, one_shot_serve, &s) == 0);
+    char url[64];
+    snprintf(url, sizeof url, "http://slow.invalid:%d/v1", ntohs(sa.sin_port));
+    llm_http_ctx_t x = { .cfg = { .base_url = url, .tls = 0, .timeout_s = 5 } };
+    char *resp = NULL, err[160] = "";
+    int code = 0;
+    atomic_store(&slow_release, 1);                           /* answers at once */
+    llm_http_resolve = slow_resolve;
+    int rc = llm_http_chat(&x, "{}", &resp, &code, err, sizeof err);
+    pthread_join(th, NULL);
+    close(s.ls);
+    CHECK(rc == 0 && code == 200 && resp && strcmp(resp, "{}") == 0);
+    free(resp);
+
+    llm_http_resolve = noname_resolve;                         /* a failed lookup is still "dns" */
+    resp = NULL;
+    rc = llm_http_chat(&x, "{}", &resp, &code, err, sizeof err);
+    CHECK(rc == EHOSTUNREACH && resp == NULL && strncmp(err, "dns:", 4) == 0);
+    llm_http_resolve = NULL;
+}
+
 int main(void)
 {
     RUN(test_drive_clamps);
@@ -2349,6 +2471,9 @@ int main(void)
     RUN(test_chat_agent_estop_then_drive);
     RUN(test_agent_setup);
     RUN(test_llm_request_wiped);
+    RUN(test_llm_lookup_deadline);
+    RUN(test_llm_lookup_in_time);
+    RUN(test_llm_lookup_pending_cap);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

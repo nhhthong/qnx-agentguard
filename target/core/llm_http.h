@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* HTTP/1.1 client for the LLM endpoint (docs/SPEC.md, "LLM client và vòng tool"): POSIX socket,
  * OpenSSL when built with AG_HAVE_TLS (TLS >= 1.2, peer and hostname verified, SNI), one deadline for
- * connect + send + receive, Connection: close, Content-Length / chunked / close-delimited replies,
+ * name lookup + connect + send + receive, Connection: close, Content-Length / chunked / close-delimited replies,
  * body capped at LLM_HTTP_MAX_BODY. It never logs; headers passed in are never echoed back. */
 #ifndef AG_LLM_HTTP_H
 #define AG_LLM_HTTP_H
@@ -29,7 +29,7 @@ typedef struct {
     const char *base_url;   /* "https://host[:port][/prefix]" or "http://..." */
     int         tls;        /* 1: base_url must be https; 0: base_url must be http */
     const char *ca_file;    /* NULL or "" = OpenSSL default verify paths */
-    int         timeout_s;  /* one deadline for connect + send + receive; <= 0 means 20 */
+    int         timeout_s;  /* one deadline for lookup + connect + send + receive; <= 0 means 20 */
 } llm_http_cfg_t;
 
 typedef struct {
@@ -48,6 +48,12 @@ int llm_http_post(const llm_http_cfg_t *cfg, const char *path, const char *extra
                   const char *body, size_t body_len, llm_http_resp_t *out);
 
 void llm_http_resp_free(llm_http_resp_t *r);
+
+/* Tests only: the name lookup llm_http_post runs (getaddrinfo when NULL). It runs in a helper thread so the
+ * deadline also covers it; its result is freed with freeaddrinfo. */
+struct addrinfo;
+extern int (*llm_http_resolve)(const char *host, const char *port, const struct addrinfo *hints,
+                               struct addrinfo **res);
 
 /* Tests only: when set, llm_http_post calls it once with the request buffer (headers, which carry the
  * key, and body) right after that buffer was zeroed, which happens as soon as the send ends. */
