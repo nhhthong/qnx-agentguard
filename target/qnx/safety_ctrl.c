@@ -36,6 +36,7 @@
 
 #define PID_FILE   "/data/agentguard/safety_ctrl.pid"
 #define PULSE_TICK (_PULSE_CODE_MINAVAIL)
+#define CSV_MAX_TICKS 60000u   /* -o without -t: 10 min of samples, 240 KB */
 
 static controller_t          ctl;
 static slog2_buffer_t        slog;
@@ -314,17 +315,20 @@ int main(int argc, char **argv)
         return 1;
     write_pid_file();
 
+    /* -o: the sample buffer is allocated and touched once here, never in the FIFO 80 loop. Without -t
+     * it holds CSV_MAX_TICKS; later samples are counted as dropped and reported at exit. */
     FILE *csv = NULL;                     /* opened as root, written at exit */
     uint32_t *samples = NULL;
-    size_t nsamples = 0, cap = 0;
+    size_t nsamples = 0, cap = 0, dropped = 0;
     if (csv_path) {
         csv = fopen(csv_path, "w");
-        cap = seconds > 0 ? (size_t)seconds * (1000000u / AG_PERIOD_US) : 6000;
+        cap = seconds > 0 ? (size_t)seconds * (1000000u / AG_PERIOD_US) : CSV_MAX_TICKS;
         samples = malloc(cap * sizeof *samples);
         if (!csv || !samples) {
             logf_(SLOG2_ERROR, "-o %s: %s", csv_path, strerror(errno));
             return 1;
         }
+        memset(samples, 0, cap * sizeof *samples);   /* fault the pages in now, not in the loop */
     }
 
     drop_privileges((uid_t)uid, (gid_t)gid);
@@ -369,15 +373,10 @@ int main(int argc, char **argv)
         controller_tick(&ctl, now_ms(), AG_PERIOD_US / 1e6f, late_us);
         ticks++;
         if (csv) {
-            if (nsamples == cap) {        /* only without -t: grow by another 60 s */
-                uint32_t *p = realloc(samples, (cap + 6000) * sizeof *samples);
-                if (p) {
-                    samples = p;
-                    cap += 6000;
-                }
-            }
             if (nsamples < cap)
                 samples[nsamples++] = late_us;
+            else
+                dropped++;                /* only without -t, past CSV_MAX_TICKS */
         }
     }
 
@@ -394,6 +393,10 @@ int main(int argc, char **argv)
     pthread_mutex_unlock(&ctl.mu);
     char line[160];
     latency_summary(&lat, line, sizeof line);
+    if (csv) {
+        size_t n = strlen(line);
+        snprintf(line + n, sizeof line - n, " csv_dropped=%zu", dropped);
+    }
     printf("%s\n", line);
     logf_(SLOG2_INFO, "exit: %s", line);
     return 0;

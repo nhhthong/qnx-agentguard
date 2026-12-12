@@ -193,7 +193,7 @@ Lệnh DRIVE: NaN hoặc vô cùng thành 0, kẹp vào envelope, tăng `clamp_c
 - Timer `timer_create(CLOCK_MONOTONIC)` + `SIGEV_PULSE_INIT` (priority 80) gửi pulse vào channel riêng `_NTO_CHF_PRIVATE`; vòng lặp chờ bằng `MsgReceivePulse`.
 - Trễ tick k = `ClockCycles()` lúc nhận pulse − (mốc ban đầu + k · chu kỳ), đổi ra µs bằng `SYSPAGE_ENTRY(qtime)->cycles_per_sec`. Trễ vượt 10 chu kỳ thì đặt lại mốc.
 - Histogram bucket 10 µs tới 20 ms + bucket tràn; tính p50, p99, max, số miss > 2 ms.
-- `-o file.csv` giữ từng mẫu trong RAM, ghi `tick,lateness_us` khi thoát; khi thoát in một dòng tóm tắt `ticks= p50_us= p99_us= max_us= misses=`.
+- `-o file.csv` giữ từng mẫu trong một buffer RAM cấp phát một lần trước vòng lặp (với `-t`: đủ cho cả lượt; không `-t`: 10 phút, mẫu sau đó bị đếm là bỏ), ghi `tick,lateness_us` khi thoát; khi thoát in một dòng tóm tắt `ticks= p50_us= p99_us= max_us= misses=`, có `-o` thì thêm `csv_dropped=`.
 
 ### Resource manager
 
