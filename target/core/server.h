@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* TCP line server: one thread per connection, at most AG_MAX_CONN, lines up to AG_LINE_MAX bytes. */
+/* TCP line server: one thread per connection, at most AG_MAX_CONN, lines up to AG_LINE_MAX bytes.
+ * When every slot is taken, one more connection at a time may still send ESTOP (T-24). */
 #ifndef AG_SERVER_H
 #define AG_SERVER_H
 
